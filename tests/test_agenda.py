@@ -765,3 +765,55 @@ def test_a_real_pipe_keeps_utf8(backlog):
                        env={**os.environ, "PYTHONIOENCODING": "cp1252"})
     assert r.returncode == 0, r.stderr
     assert T.Backlog(backlog).cards["T-1"].section("Description") == MUTA
+
+
+def test_the_agent_brief_is_where_the_backlog_says(backlog, tmp_path, capsys):
+    """todo.toml's [brief] file names the agent brief (default tools/AGENT_BRIEF.md); `init --kind` keeps it."""
+    d = backlog
+    run(capsys, "new", "--dir", d, "T", "a card")
+    os.makedirs(tmp_path / "tools")
+    os.makedirs(tmp_path / "docs")
+    (tmp_path / "tools" / "AGENT_BRIEF.md").write_text("# Brief\n\n## Rules of the default\n\n- one\n", encoding="utf-8")
+    (tmp_path / "docs" / "AGENTS.md").write_text("# Brief\n\n## Rules of ours\n\n- two\n", encoding="utf-8")
+    out = run(capsys, "brief", "--dir", d, "T-1")[1]
+    assert "## The agent brief (tools/AGENT_BRIEF.md)" in out and "### Rules of the default" in out
+    with open(os.path.join(d, "todo.toml"), "a", encoding="utf-8") as f:
+        f.write('\n[brief]\nfile = "docs/AGENTS.md"\n')
+    out = run(capsys, "brief", "--dir", d, "T-1")[1]
+    assert "## The agent brief (docs/AGENTS.md)" in out and "### Rules of ours" in out and "of the default" not in out
+    assert T.main(["init", "--dir", d, "--kind", "Q=questions"]) == 0            # rewrites todo.toml
+    assert T.Backlog(d).brief_file == "docs/AGENTS.md" and "Q" in T.Backlog(d).kinds
+    with open(os.path.join(d, "todo.toml"), "a", encoding="utf-8") as f:
+        f.write('file2 = 1\n')
+    os.remove(tmp_path / "docs" / "AGENTS.md")
+    assert "No agent brief was found" in run(capsys, "brief", "--dir", d, "T-1")[1]   # named but missing: said
+    with open(os.path.join(d, "todo.toml"), encoding="utf-8") as f:
+        text = f.read().replace('file = "docs/AGENTS.md"', "file = 3")
+    with open(os.path.join(d, "todo.toml"), "w", encoding="utf-8") as f:
+        f.write(text)
+    assert T.main(["brief", "--dir", d, "T-1"]) == 2 and "[brief] file must be a path" in capsys.readouterr().err
+
+
+def test_a_host_adds_options_write_sets_and_text_to_a_brief(two, capsys):
+    """What makes a host's own grant buildable (a `--generators` option, say): an option of its own on `brief`, whose
+    paths join the recorded write set (so overlaps see them) and whose text ends the prompt."""
+    s, _ = two
+
+    class Granting(KeyHost):
+        def brief_arguments(self, parser):
+            parser.add_argument("--tools", nargs="+", default=[], metavar="NAME")
+
+        def brief_extra(self, a, B, card, owner_dir):
+            if not a.tools:
+                return {}
+            return {"writes": [f"tools/{t}.py" for t in a.tools],
+                    "text": "## Tools you may change\n\n" + "\n".join(f"- `{t}`" for t in a.tools)}
+    T.set_host(Granting(T.HOST.root))
+    rc, out = run(capsys, "brief", "--dir", s, "T-3", "--writes", "src/", "--tools", "gen_a", "gen_b")
+    assert rc == 0 and "- `src/`\n- `tools/gen_a.py`\n- `tools/gen_b.py`" in out
+    assert out.rstrip().endswith("## Tools you may change\n\n- `gen_a`\n- `gen_b`")
+    assert "Tools you may change" not in run(capsys, "brief", "--dir", s, "T-3", "--writes", "src/")[1]
+    T.main(["brief", "--dir", s, "T-3", "--tools", "gen_a"])                      # the host's paths alone are a write set
+    capsys.readouterr()
+    T.main(["brief", "--dir", s, "T-4", "--writes", "tools/"])
+    assert "tools/ overlaps tools/gen_a.py, in the write set briefed for T-3" in capsys.readouterr().err

@@ -72,6 +72,9 @@ default_priority = 3
 [kinds]                    # the id prefixes; agent = false: `agenda pick` never offers them
 T = { name = "engineering" }
 U = { name = "needs the user", agent = false }
+
+[brief]                    # optional: `agenda brief` (5.3)
+file = "docs/AGENT_BRIEF.md"   # the agent brief, relative to the folder above the backlog (default tools/AGENT_BRIEF.md)
 ```
 
 `agenda init --kind T="engineering" --user-kind U` writes it. Kinds belong to the backlog, not the tool: a repository uses
@@ -275,7 +278,7 @@ agenda brief T-24 --writes src/encounter/ tests/test_encounter.py
 | `## Your write set` | the `--writes` paths (files, folders, globs), relative to the folder the backlog belongs to (the one above it); without any, a line telling the agent to ask for its write set first |
 | `## Read first` | references, never copies: the `--read` ones first, then what the card's text names. A Markdown document (`DESIGN.md 8`) is looked up by name under the owner's folder (`.git`, `node_modules`, `.venv` and `__pycache__` skipped) and given with its section (`docs/DESIGN.md section 8`), or marked not found; backticked paths that exist; then the card's `files`. Each file once. A host program (8) may name its own documents by a command instead. |
 | `## The card` | the card as `show` prints it, its headings nested one level down: fields, text, related cards, the annotations naming it (handoffs left out: they are the coordinator's) |
-| `## The agent brief` | the repository's `tools/AGENT_BRIEF.md`, less its title and opening (everything before its first `## ` heading, which speaks to the coordinator): paths, what the agent may write, validation, the report format. Without one, a short generic set of the same rules |
+| `## The agent brief` | the repository's agent brief: the file `todo.toml` names (`[brief] file`, 2), else `tools/AGENT_BRIEF.md`; less its title and opening (everything before its first `## ` heading, which speaks to the coordinator): paths, what the agent may write, validation, the report format. Without one, a short generic set of the same rules |
 
 **Overlapping write sets.** Parallel agents must have disjoint write sets. Each brief with `--writes` is recorded on
 this machine (`AGENDA_HOME/briefs.json`, by default under `%LOCALAPPDATA%\agenda` or
@@ -330,7 +333,8 @@ call `agenda.cli.set_host(host)`, then `agenda.cli.main(argv, prog="yourtool car
 | `move_target(to)` | the backlog `move --to KEY` names |
 | `show_cmd(...)`, `init_kind_cmd(...)` | the command lines printed in stubs and errors, as they run under the host |
 | `state_dir()`, `home_name` | where `briefs.json` is kept on this machine |
-| `brief_file`, `brief_skip`, `read_hint`, `docs_cmd`, `doc_ref(name, section)`, `skip_dir(name)` | the agent brief's path and the lines of it to leave out; how the host's own documents are named in a brief's Read first |
+| `brief_arguments(parser)`, `brief_extra(a, B, card, owner_dir)` | options of the host's own on `brief`, and what they add: more write-set paths (recorded and checked for overlap like `--writes`) and a last section of the prompt, for a grant beyond the agent brief |
+| `brief_file`, `brief_skip`, `read_hint`, `docs_cmd`, `doc_ref(name, section)`, `skip_dir(name)` | the agent brief's default path (a backlog's `[brief] file` wins) and the lines of it to leave out; how the host's own documents are named in a brief's Read first |
 | `which`, `epilog`, `find_hint`, `to_metavar`, `to_help`, `errors` | help text on how a backlog is found, and the host's exception types that mean exit 2 |
 
 The defaults are the standalone command; nothing in a host is needed to read a backlog, so `agenda check --dir PATH`

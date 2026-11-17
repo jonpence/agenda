@@ -92,7 +92,8 @@ class Host:
     find_hint = ""                        # in "no backlog found: give --dir, <here>or make one": other ways to name one
     to_metavar = "PATH"                   # move --to
     to_help = "where: a backlog folder (the one holding todo.toml)"
-    brief_file = "tools/AGENT_BRIEF.md"   # the agent brief `brief` appends, relative to the backlog's owner folder
+    brief_file = "tools/AGENT_BRIEF.md"   # the agent brief `brief` appends, relative to the backlog's owner folder,
+                                          # when the backlog's todo.toml names none ([brief] file)
     brief_skip = ()                       # lines of the agent brief starting with one of these are left out
     read_hint = "Read the sections named, not whole files."
     docs_cmd = None                       # a compiled regex: a command in a card's text that prints a document
@@ -139,6 +140,15 @@ class Host:
     def skip_dir(self, name):
         """Whether a folder is left out when a document is looked up by name."""
         return name in self.skip_dirs
+
+    def brief_arguments(self, parser):
+        """Add the host's own options to `brief` (an argparse parser); brief_extra() reads them."""
+
+    def brief_extra(self, a, B, card, owner_dir):
+        """What the host adds to the brief of `card`, from its options in `a`: {"writes": [more write-set paths,
+        recorded and checked for overlap like --writes], "text": Markdown appended as the prompt's last section,
+        with its own `## ` heading (what this agent may do beyond the agent brief)}. Either may be missing."""
+        return {}
 
 
 HOST = Host()
@@ -278,6 +288,11 @@ class Backlog:
         self.kinds = {k: (v if isinstance(v, dict) else {"name": str(v)}) for k, v in s.get("kinds", {}).items()}
         self.priorities = {int(k): v for k, v in s.get("priorities", {}).items()} or dict(DEFAULT_PRIORITIES)
         self.default_priority = int(s.get("default_priority", 3))
+        brief = s.get("brief", {})
+        self.brief_file = brief.get("file", "") if isinstance(brief, dict) else None   # "": the host's default
+        if not isinstance(self.brief_file, str) or os.path.isabs(self.brief_file):
+            raise TodoError(f"{path}: [brief] file must be a path relative to the folder above the backlog "
+                            '(file = "docs/AGENT_BRIEF.md")')
         self.key = ""          # the key naming it, when a command needs one (move: backlog_key)
         self.cards, self.notes, self.problems = {}, {}, []
         for p in sorted(glob.glob(os.path.join(self.root, "*.md"))):
@@ -307,6 +322,9 @@ class Backlog:
         for k, v in self.kinds.items():
             fields = ", ".join(f"{kk} = {_val(vv)}" for kk, vv in v.items())
             lines.append(f"{k} = {{ {fields} }}")
+        if self.brief_file:
+            lines += ["", f"[brief]                    # `{HOST.name} brief`: the agent brief it appends, relative to "
+                      "the folder above the backlog", f"file = {_val(self.brief_file)}"]
         with open(os.path.join(self.root, SETTINGS), "w", encoding="utf-8", newline="\n") as f:
             f.write("\n".join(lines) + "\n")
 
@@ -1745,9 +1763,10 @@ Your final report (your last message): the files you created and changed; what y
 edits needed in files you don't own; what the validation said; anything uncertain or untested."""
 
 
-def render_brief(B, c, writes, refs, owner_key, owner_dir):
+def render_brief(B, c, writes, refs, owner_key, owner_dir, extra_text=""):
     """The prompt for an agent starting on card `c`: who it works for, its write set, what to read, the card in full
-    (handoffs left out: they are the coordinator's), then the agent brief, or the generic rules without one."""
+    (handoffs left out: they are the coordinator's), then the agent brief (the file the backlog's todo.toml names,
+    else the host's), or the generic rules without one; then what the host adds (Host.brief_extra)."""
     where = f"{B.name or owner_key or 'the'} backlog" if not owner_key else f"{owner_key}'s backlog"
     out = [f"# Task: {c.id} {c.title}", "",
            f"You are an agent starting on one card of {where}, in `{owner_dir}`. The coordinator that started you owns "
@@ -1765,16 +1784,19 @@ def render_brief(B, c, writes, refs, owner_key, owner_dir):
         out += ["", HOST.read_hint]
     handoffs = {n.id for n in B.notes.values() if n.handoff}
     out += ["", "## The card", "", _demote(show_card(B, c, skip_notes=handoffs).strip("\n"), 1)]
-    brief = os.path.join(owner_dir, *HOST.brief_file.split("/"))
+    brief_file = (B.brief_file or HOST.brief_file).replace("\\", "/")
+    brief = os.path.join(owner_dir, *brief_file.split("/"))
     if os.path.isfile(brief):
         with open(brief, encoding="utf-8-sig") as f:
             lines = [ln for ln in f.read().replace("\r\n", "\n").split("\n")
                      if not ln.startswith(HOST.brief_skip)]
         while lines and not lines[0].startswith("## "):
             lines.pop(0)                # the title, and the opening that speaks to the coordinator
-        out += ["", f"## The agent brief ({HOST.brief_file})", "", _demote("\n".join(lines).strip("\n"), 1)]
+        out += ["", f"## The agent brief ({brief_file})", "", _demote("\n".join(lines).strip("\n"), 1)]
     else:
         out += ["", "## Rules", "", GENERIC_RULES.format(path=brief)]
+    if extra_text.strip():
+        out += ["", extra_text.strip("\n")]
     return "\n".join(out) + "\n"
 
 
@@ -1787,9 +1809,10 @@ def cmd_brief(a):
     if not c.open:
         print(f"{HOST.name} brief: {c.id} is {c.status}", file=sys.stderr)
     key, owner = backlog_owner(B.root)
-    writes = list(dict.fromkeys(_norm_path(w, owner) for w in a.writes))
+    extra = HOST.brief_extra(a, B, c, owner) or {}
+    writes = list(dict.fromkeys(_norm_path(w, owner) for w in [*a.writes, *extra.get("writes", [])]))
     refs = card_references(c, owner, a.read)
-    print(render_brief(B, c, writes, refs, key, owner), end="")
+    print(render_brief(B, c, writes, refs, key, owner, extra.get("text", "")), end="")
     if not writes:
         print(f"{HOST.name} brief: no --writes: the prompt asks the agent to get its write set from you first "
               "(nothing recorded)", file=sys.stderr)
@@ -2148,7 +2171,8 @@ def build(prog=None):
                    "Print the prompt for an agent starting on a card: its write set (--writes), what to read first "
                    "(the documents and sections the card names, as commands and paths, never copied), the card in "
                    "full with its related cards and annotations (handoffs left out), then the repository's agent "
-                   f"brief ({HOST.brief_file}: paths, what it may write, validation, the report). The write set is "
+                   f"brief (todo.toml's [brief] file, default {HOST.brief_file}: paths, what it may write, validation, the "
+                   "report). The write set is "
                    f"recorded on this machine ({HOST.home_name}/briefs.json); a warning on stderr names any other open card "
                    "briefed in the last 24 hours whose write set overlaps, since parallel agents need disjoint ones.")
     p.add_argument("id", metavar="ID", help="the card")
@@ -2158,6 +2182,7 @@ def build(prog=None):
     p.add_argument("--read", nargs="+", default=[], metavar="REF",
                    help="more to read first: a file, a file and section, a command that prints a document")
     p.add_argument("--no-record", action="store_true", help="print the prompt only: record no write set, warn of none")
+    HOST.brief_arguments(p)
     p.set_defaults(func=cmd_brief)
 
     p = sub_parser("notes", "list the annotations, pinned first (or those naming a card)")
