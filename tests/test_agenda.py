@@ -2,6 +2,7 @@
 next with annotations, show with related cards both ways, done unblocking, edit, check, finding the backlog, import
 of a Markdown backlog keeping its text, move and brief; and what a host program supplies (KeyHost: keys that name
 backlogs, its own documents, its own way to find a backlog)."""
+import json
 import os
 import re
 import sys
@@ -466,15 +467,44 @@ def test_formats(shown, capsys, monkeypatch):
     assert run(capsys, "notes", "--dir", shown)[1].startswith("| id | pinned |")
 
 
-def test_done_warns_when_it_closes_the_last_next_card(backlog, capsys):
+def test_done_says_where_next_starts_after_the_last_marked_card(backlog, capsys):
     d = backlog
     run(capsys, "new", "--dir", d, "T", "marked", "--next")
     run(capsys, "new", "--dir", d, "T", "also marked", "--next")
     run(capsys, "new", "--dir", d, "T", "unmarked")
-    assert "warning" not in run(capsys, "done", "--dir", d, "T-1")[1]          # T-2 is still marked
-    assert "warning" not in run(capsys, "done", "--dir", d, "T-3")[1]          # T-3 was not marked
+    run(capsys, "new", "--dir", d, "T", "unmarked too")
+    assert "marked next" not in run(capsys, "done", "--dir", d, "T-1")[1]      # T-2 is still marked
+    assert "marked next" not in run(capsys, "done", "--dir", d, "T-3")[1]      # T-3 was not marked
     out = run(capsys, "done", "--dir", d, "T-2")[1]
-    assert "T-2 was the last card marked next" in out and "--next" in out
+    assert "T-2 was the last card marked next" in out and "the most urgent card, T-4" in out
+    assert "warning" not in out
+    out = run(capsys, "done", "--dir", d, "T-4")[1]                            # not marked: nothing to say
+    assert "marked next" not in out
+
+
+def test_next_starts_from_the_most_urgent_card_when_none_is_marked(backlog, capsys):
+    d = backlog
+    run(capsys, "new", "--dir", d, "T", "later", "--priority", "4")
+    run(capsys, "new", "--dir", d, "T", "urgent", "--priority", "1")
+    rc, out = run(capsys, "next", "--dir", d)
+    assert rc == 0 and "no card is marked next, so the most urgent one" in out
+    assert "T-2  urgent" in out and "T-1  later" not in out
+    out = json.loads(run(capsys, "next", "--dir", d, "--format", "json")[1])
+    assert out["next"] == [] and out["suggested"]["id"] == "T-2"
+    assert "most urgent one" in run(capsys, "next", "--dir", d, "--format", "markdown")[1]
+    run(capsys, "edit", "--dir", d, "T-1", "--next")                           # a mark wins over urgency
+    out = run(capsys, "next", "--dir", d)[1]
+    assert "T-1  later" in out and "most urgent" not in out
+    run(capsys, "done", "--dir", d, "T-1")
+    run(capsys, "done", "--dir", d, "T-2")
+    assert "no open card is free to pick" in run(capsys, "next", "--dir", d)[1]
+
+
+def test_edit_note_is_append_note(backlog, capsys):
+    d = backlog
+    run(capsys, "new", "--dir", d, "T", "a card")
+    assert run(capsys, "edit", "--dir", d, "T-1", "--note", "seen by --note")[0] == 0
+    assert "seen by --note" in run(capsys, "show", "--dir", d, "T-1")[1]
 
 
 class KeyHost(T.Host):

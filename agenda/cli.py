@@ -865,6 +865,12 @@ def cmd_pick(a):
         print(P("\nleft out: " + "; ".join(left), "dim"))
 
 
+def most_urgent(B):
+    """The card `pick` gives with no options: open, not blocked, an agent's kind, nobody working on it."""
+    cs = [c for c in B.cards.values() if c.open and B.agent_kind(c.kind) and not B.blocked(c) and not taken(B, c)]
+    return min(cs, key=B.sort_key, default=None)
+
+
 def latest_handoff(B):
     hs = [n for n in B.notes.values() if n.handoff and n.pinned]
     return max(hs, key=lambda n: (n.created, int(NOTE_RE.match(n.id).group(1)) if NOTE_RE.match(n.id) else 0),
@@ -874,10 +880,11 @@ def latest_handoff(B):
 def cmd_next(a):
     B = _load(a)
     cs = sorted((c for c in B.cards.values() if c.next and c.open), key=B.sort_key)
+    suggested = None if cs else most_urgent(B)       # nothing marked: start where `pick` would
     h = latest_handoff(B)
     shown = {n.id for n in B.notes.values() if n.handoff and not n.pinned}   # superseded handoffs: `show` has them
     if FMT in ("json", "markdown"):
-        return _next_other(B, cs, h, shown, a)
+        return _next_other(B, cs, h, shown, a, suggested)
     if h:
         out = [P("HANDOFF from the last session", "bold", "yellow") + P.inline(f" (`{HOST.name} handoff` writes the next one)"),
                P.sep("=" * 60)]
@@ -887,8 +894,14 @@ def cmd_next(a):
     else:
         print(f"no handoff yet: the last session left none (`{HOST.name} handoff` writes one)\n")
     full = a.show or len(cs) == 1
-    if not cs:
-        print(f"no card is marked next (`{HOST.name} edit ID --next` marks one; `{HOST.name} pick` suggests one)")
+    if suggested:
+        print(P("NEXT", "bold", "cyan") + P.inline(f" (no card is marked next, so the most urgent one; "
+                                                   f"`{HOST.name} edit ID --next` marks another):"))
+        print(show_card(B, suggested, brief=a.brief, skip_notes=shown))
+        print()
+        shown |= {n.id for n in B.notes_for(suggested.id)}
+    elif not cs:
+        print("no card is marked next, and no open card is free to pick")
     elif full:
         print(P("NEXT:", "bold", "cyan"))
         for c in cs:
@@ -903,7 +916,7 @@ def cmd_next(a):
         print(P(f"\n{len(cs)} cards are marked next, so the mark no longer says where to start: keep it on the few "
                 f"to begin with, unmark the rest (`{HOST.name} edit ID... --no-next`; `{HOST.name} pick` still finds them by "
                 "priority)", "yellow"))
-    for n in _next_extra(B, cs, shown):
+    for n in _next_extra(B, cs or [suggested] * bool(suggested), shown):
         out = ["", P.sep("-" * 40), P("annotation:", "bold")]
         show_note(n, out)
         print("\n".join(out))
@@ -916,19 +929,25 @@ def _next_extra(B, cs, shown):
     return sorted(extra, key=lambda n: (not n.pinned, n.created))
 
 
-def _next_other(B, cs, h, shown, a):
-    """`next --format json|markdown`: the handoff, the marked cards and the annotations, in that order."""
+def _next_other(B, cs, h, shown, a, suggested=None):
+    """`next --format json|markdown`: the handoff, the marked cards (or, with none marked, the most urgent one) and
+    the annotations, in that order."""
     shown = shown | ({h.id} if h else set())
     if a.show or len(cs) == 1:
         for c in cs:
             shown |= {n.id for n in B.notes_for(c.id)}
-    extra = _next_extra(B, cs, shown)
+    if suggested:
+        shown |= {n.id for n in B.notes_for(suggested.id)}
+    extra = _next_extra(B, cs or [suggested] * bool(suggested), shown)
     if FMT == "json":
         return print_json({"handoff": note_json(h) if h else None, "next": [card_json(B, c) for c in cs],
+                           "suggested": card_json(B, suggested) if suggested else None,
                            "annotations": [note_json(n) for n in extra]})
     out = ["## Handoff", "", md_note(h) if h else "No handoff yet.", "", "## Next", ""]
-    if not cs:
-        out.append("No card is marked next.")
+    if suggested:
+        out += ["No card is marked next, so the most urgent one:", "", md_card(B, suggested, brief=a.brief)]
+    elif not cs:
+        out.append("No card is marked next, and no open card is free to pick.")
     elif a.show or len(cs) == 1:
         out += ["\n\n".join(md_card(B, c, brief=a.brief) for c in cs)]
     else:
@@ -1246,10 +1265,10 @@ def cmd_done(a):
     if waiting:
         print("now unblocked: " + ", ".join(o.id for o in waiting))
     if was_next and not any(o.next and o.open for o in B.cards.values()):
-        top = sorted((o for o in B.cards.values() if o.open and not B.blocked(o) and B.agent_kind(o.kind)),
-                     key=B.sort_key)
-        print(f"warning: {c.id} was the last card marked next, so `{HOST.name} next` has nowhere to start: "
-              f"`{HOST.name} edit ID --next` marks one" + (f" (`{HOST.name} pick` suggests {top[0].id})" if top else ""))
+        top = most_urgent(B)
+        print(f"{c.id} was the last card marked next: `{HOST.name} next` now starts from "
+              + (f"the most urgent card, {top.id}" if top else "nothing, as no open card is free to pick")
+              + f" (`{HOST.name} edit ID --next` marks another)")
 
 
 def _parse_set(kv):
@@ -2335,7 +2354,8 @@ def build(prog=None):
     p.add_argument("--section", nargs=2, action="append", default=[], metavar=("NAME", "TEXT"),
                    help="replace (or add) a section, repeatable: --section 'Acceptance criteria' '- ...'"
                         + text_help)
-    p.add_argument("--append-note", metavar="TEXT", help="append to Notes (an annotation: to its text)" + text_help)
+    p.add_argument("--append-note", "--note", dest="append_note", metavar="TEXT",
+                   help="append to Notes (an annotation: to its text)" + text_help)
     p.add_argument("--editor", action="store_true", help="open the file in $VISUAL / $EDITOR (notepad on Windows)")
     p.set_defaults(func=cmd_edit)
 

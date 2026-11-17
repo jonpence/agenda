@@ -23,12 +23,12 @@ The name `agenda` on PyPI belongs to another project: never `pip install agenda`
 a build there:
 
 ```bash
-python -m pip install "git+https://github.com/jonpence/agenda.git@v0.2.0"
+python -m pip install "git+https://github.com/jonpence/agenda.git@v0.3.0"
 ```
 
 pip clones the repository, builds a wheel and installs it; nothing but Python 3.11+ and git is needed, and agenda
 has no dependencies. A local repository works the same way, which is how this is tested before a push:
-`python -m pip install "git+file:///C:/Users/you/dev/agenda@v0.2.0"`.
+`python -m pip install "git+file:///C:/Users/you/dev/agenda@v0.3.0"`.
 
 **In CI: check the backlog on every push.** `agenda check` exits 1 when a card is malformed (front matter that does
 not parse, an id that does not match its file, an unknown kind or priority, a link to a card that is not there). A
@@ -43,7 +43,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: python -m pip install "git+https://github.com/jonpence/agenda.git@v0.2.0"
+      - run: python -m pip install "git+https://github.com/jonpence/agenda.git@v0.3.0"
       - run: agenda check
 ```
 
@@ -53,7 +53,7 @@ access token with read access to this repository's contents as the secret `AGEND
 runs the job, and install with it:
 
 ```yaml
-      - run: python -m pip install "git+https://x-access-token:${{ secrets.AGENDA_TOKEN }}@github.com/jonpence/agenda.git@v0.2.0"
+      - run: python -m pip install "git+https://x-access-token:${{ secrets.AGENDA_TOKEN }}@github.com/jonpence/agenda.git@v0.3.0"
 ```
 
 ## 2. A first backlog
