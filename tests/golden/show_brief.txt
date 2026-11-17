@@ -1,0 +1,23 @@
+T-2  Use the key | everywhere
+kind T (engineering) · priority 3 (normal) · open · created 2026-01-03
+depends on: T-1   (BLOCKED by open T-1)
+relates to: U-1
+file: <backlog>/T-2.md
+
+Builds on T-1.
+
+Acceptance criteria:
+(to write: when is it done)
+
+related cards:
+  T-1    *  P1  2026-01-02  S     Parse the `myproject.toml` key and much more and much more and much more and much m...   (it depends on)
+  U-1       P2  2026-01-01        Decide the default   (relates)
+
+----------------------------------------
+annotation:
+N-1  2026-01-05  Do T-1 first  by a test
+cards: T-1, T-2
+
+## Why
+
+T-2 reads its key.

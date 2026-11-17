@@ -1,0 +1,38 @@
+T-1  Parse the `myproject.toml` key and much more and much more and much more and much more and much more and much more and much more and much more 
+kind T (engineering) · priority 1 (now) · open · size S · created 2026-01-02 · NEXT
+files: myproject/todo.py
+file: <backlog>/T-1.md
+
+## Description
+
+What: read the key on 2026-01-02.
+
+```
+key = "x"
+```
+
+Then **check** it.
+
+## Acceptance criteria
+
+- the key is read
+- a bad key is an error
+
+## Notes
+
+related cards:
+  T-2     b P3  2026-01-03        Use the key | everywhere   (depends on it)
+
+----------------------------------------
+annotation:
+N-1  2026-01-05  Do T-1 first  by a test
+cards: T-1, T-2
+
+## Why
+
+T-2 reads its key.
+
+----------------------------------------
+handoff: N-2  2026-01-06  Handoff 2026-01-06  [pinned]   (`agenda show N-2` prints it; `agenda next` shows it first)
+
+left out: 1 for a person (kinds with agent = false; --any-kind includes them); 1 blocked by open dependencies (--blocked includes them)

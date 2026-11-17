@@ -1,0 +1,322 @@
+# tasks: the backlog and agenda
+
+How a repository keeps its task cards as files, and how `agenda` finds, sorts, picks, links and annotates them, so an
+agent starts on the right task without reading the whole backlog.
+
+Contents: 1 For an agent starting a session · 2 The backlog · 3 A card · 4 Annotations · 5 Commands (5.1 many cards
+at once, 5.2 moving cards, 5.3 a card as an agent's prompt) · 6 Importing a Markdown backlog · 7 Finding the backlog
+· 8 Inside another program
+
+---
+
+## 1. A session: start with next; a handoff when the user asks
+
+**Starting** (a new agent, every time):
+
+```bash
+agenda next            # the last session's handoff, then the cards it marked do-this-next
+agenda pick            # if nothing is marked: the most urgent open card an agent may do, oldest first
+agenda show H-14       # one card in full: fields, text, related cards both ways, annotations naming it
+                               # (a handoff naming it as one line)
+```
+
+**While working:** `agenda done ID --note "how it was verified"` closes a card; new work the user asks for goes on a
+card (`agenda new`), never only in the conversation. Many cards at once (a build plan, cards depending on each other):
+write them in one TOML file with a local key each and `agenda new --from-file FILE` (5.1), never a throwaway script.
+
+**Handing off** (only when the user asks for it; an agent never prompts for a handoff, offers one or treats the
+end of a task as a reason to raise it): write the handoff the next agent will read first.
+
+```bash
+agenda handoff --template > handoff.md       # the sections to fill (in a scratch folder)
+agenda handoff --note - --next H-14 H-20 --author "<model>" < handoff.md
+```
+
+The handoff is an annotation (`notes/N-<n>.md`, `handoff = true`) pinned so `agenda next` prints it first; the previous
+handoff is unpinned and kept as history. Its sections:
+
+| Section | What goes in it |
+|---|---|
+| `## Done this session` | what changed and why, with the commits' subjects (or: uncommitted, and why) |
+| `## State` | verified: the commands run and their results, what the user checked in their words; not verified: what was not tested, known risks |
+| `## Next` | where to start (the cards marked next) and why that order; what the user asked for that is not done |
+| `## Watch out` | traps met, the user's rulings and where they are recorded, open questions for the user |
+
+`agenda handoff` refuses a text without Done, State and Next (`--force` writes it anyway). `--next ID...` sets the
+do-this-next markers to exactly those cards. `agenda handoff --last` prints the newest handoff alone. Commit the
+backlog with the work. For what spans cards but is not news (how they interact, a better order), add an annotation
+(4). Say the same in the repository's own instructions for agents (its `CLAUDE.md` or the like).
+
+## 2. The backlog
+
+A folder (`todo/` at the repository's top; 7):
+
+```
+todo/
+  todo.toml        name, default_priority, [priorities], [kinds]
+  T-1.md ...       one card per file, named by its id
+  notes/N-1.md     annotations
+```
+
+```toml
+name = "My Project"
+default_priority = 3
+
+[priorities]               # 1 is the most urgent; `agenda pick` takes the lowest number first
+1 = "now"
+2 = "soon"
+3 = "normal"
+4 = "later"
+5 = "someday"
+
+[kinds]                    # the id prefixes; agent = false: `agenda pick` never offers them
+T = { name = "engineering" }
+U = { name = "needs the user", agent = false }
+```
+
+`agenda init --kind T="engineering" --user-kind U` writes it. Kinds belong to the backlog, not the tool: a repository uses
+its own scheme. Files are plain text, so they read in an editor and diff in git; nothing else holds state.
+
+## 3. A card
+
+Markdown with TOML front matter between `+++` lines:
+
+```
++++
+id = "T-3"
+title = "One line"
+kind = "T"
+priority = 2
+status = "open"            # open | done | dropped | moved (a stub `agenda move` leaves, 5.2)
+created = "2026-10-20"
+done = ""                  # the date, once done or dropped
+next = true                # the do-this-next marker for an agent
+size = "M"                 # S, M, L, S-M, ...: how much work
+depends = ["T-1"]          # must be done first: `pick` leaves the card out while any is open
+relates = ["T-5"]          # related; `show` lists links both ways
+files = ["common/x.txt"]   # relevant files
++++
+
+## Description
+
+What, why, where to start.
+
+## Acceptance criteria
+
+When it is done.
+
+## Notes
+
+Anything else; `done` and `edit --append-note` add here.
+```
+
+Front matter fields are exactly these (`agenda check` flags others). The body is free Markdown; the three sections are
+the convention `new`, `done`, `edit --section` and `show --brief` work with.
+
+## 4. Annotations
+
+`notes/N-<n>.md`: front matter `id`, `title`, `created`, `author`, `cards` (the ids it is about, possibly none),
+`pinned`, `handoff` (written by `agenda handoff`, 1), then free text. An annotation is a note left for whoever comes next over a set of cards: how they interact,
+which to start with, what to watch for, what a session found. `show ID` prints every annotation naming the card;
+`next` prints those naming the marked cards and every pinned one. Pin the current status or focus; unpin it when it
+is replaced (`agenda edit N-4 --no-pin`). Annotations are never deleted: they are the history.
+
+## 5. Commands
+
+`agenda <command> -h` has every option.
+
+| Command | What |
+|---|---|
+| `pick [--kind K...] [-n N] [--brief] [--blocked] [--any-kind]` | The most urgent open card (priority 1 first), oldest first among equals, leaving out cards blocked by an open dependency and kinds with `agent = false`; printed in full with what follows it. `-n` lists the top N instead. |
+| `next [--show] [--brief]` | Start a session: the last handoff, then the cards marked next, most urgent first (the card itself when there is one), then the pinned annotations and those naming the cards. With more than five marked, it says so: the mark means "start here", so keep it on a few and unmark the rest (`edit ID... --no-next`; `pick` still finds them by priority). |
+| `show ID... [--brief]` | A card (or an annotation) in full, its related cards (depends, depended on, relates; both ways) and the annotations naming it; a handoff naming it is one line, its id, date and title, since it names every card of its session and would repeat under each (`show N-<n>` prints it). `--brief`: fields, the first paragraph, the criteria. |
+| `list [--all \| --status S] [--kind K...] [--max-priority N] [--next] [--file GLOB...] [--relates ID] [--grep REGEX] [--sort priority\|date\|id]` | One line per card: id, marks (`*` next, `b` blocked, `x` done, `-` dropped, `>` moved), priority, created, size, title. Default: open cards by priority, then oldest. |
+| `new KIND TITLE [--priority N] [--size S] [--description TEXT] [--accept TEXT]... [--depends ID...] [--relates ID...] [--files PATH...] [--note TEXT] [--next] [--date D] [--dry-run]` | A card with the next free id of the kind. |
+| `new --from-file FILE [--dry-run]` | Many cards from a TOML file, linked by keys local to the file (5.1); `-` reads stdin. Checks the whole file first and writes nothing on any problem; prints each key with its new id. |
+| `done ID [--note TEXT] [--drop] [--date D]` | Status done (or dropped), the date, the marker cleared, a line in Notes; says which cards that unblocked, and warns when it closed the last card marked next (naming the card `pick` would suggest). |
+| `edit ID... [--title T] [--priority N] [--status S] [--next \| --no-next] [--pin \| --no-pin] [--set KEY=VALUE]... [--add KEY=VALUE]... [--remove KEY=VALUE]... [--section NAME TEXT] [--append-note TEXT] [--editor]` | Change a card or an annotation. Several IDs get the same change (`edit H-3 H-7 --no-next`), checked for every ID before anything is written; each card changed prints one line. `--set` takes a TOML literal (else text); `--add`/`--remove` edit list fields; `-` as TEXT reads stdin (once, for every ID); `--title` and `--editor` take one ID. |
+| `annotate [ID...] --title T [--note TEXT] [--author WHO] [--pin] [--date D]` | Write an annotation over these cards (4). |
+| `handoff --note TEXT [ID...] [--next ID...] [--author WHO] [--title T] [--date D] [--force]` / `handoff --template` / `handoff --last` | End a session: a pinned handoff the next `agenda next` prints first (1); unpins the previous one; `--next` sets the markers. |
+| `move ID... --to KEY\|PATH [--dry-run] [--renumber] [--date D]` | Carry cards to another backlog: their ids kept where free (else new ones), links and annotations carried, a stub left behind (5.2). |
+| `brief ID [--writes PATH...] [--read REF...] [--no-record]` | The card as the prompt for an agent you start: its write set, what to read, the card, the agent brief; warns when write sets overlap (5.3). |
+| `notes [ID] [--full]` | The annotations, pinned first, or those naming a card. |
+| `check` | Every card and annotation well formed: front matter parses, the id matches the file, kind and priority are known, dates are `YYYY-MM-DD`, closed cards have a done date, links name real cards. Exit 1 on a problem. |
+| `init [--name N] [--kind K=NAME]... [--user-kind K]...` | Make a backlog, or add kinds to one. |
+| `import FILE [--date D] [--replace] [--dry-run]` | Convert a Markdown backlog (6). |
+
+Every command takes `--dir PATH`. Exit codes: 0 done; 1 `check` found problems; 2 a usage error, or no backlog.
+
+**Reading it: `--color` and `--format`** (on `pick`, `next`, `show`, `list` and `notes`):
+- `--color auto|always|never`. `auto`, the default, colours only when the output is a terminal and `NO_COLOR` is not
+  set, so an agent's captured output and a pipe get plain text. Ids bold; priority 1 red, 2 yellow, 4 and 5 dim; the
+  next mark `*` cyan, blocked `b` magenta, done and dropped cards dim, done green; sizes and labels dim. In titles and
+  text: `inline code` orange, fenced code blocks white (nothing inside them picked out), dates (`YYYY-MM-DD`)
+  underlined, `**bold**` bold, and ids of this backlog's cards and annotations cyan (only real ids: `UTF-8` is not
+  one). A heading is drawn as `## ═══ Acceptance criteria ════...` across the text width (the terminal's, at
+  most 118 columns; `###` and deeper with `─`), its title bold cyan, so each section's start stands out; the `----`
+  and `====` separators become solid lines of that width. With colour off the output is byte for byte what it always
+  was: `tests/test_golden.py` holds every view and format to the files in `tests/golden/` (after a
+  deliberate change, look at the difference, then `AGENDA_UPDATE_GOLDEN=1 python -m pytest tests/test_golden.py`).
+- `--format table|wide|markdown|json`. `table` is the default above. `wide` never clips a title. `markdown` prints
+  lists as a table and cards and annotations as sections (their own headings nested under them), to paste into a
+  document or an issue. `json` is for scripts: a card's front-matter fields as in its file (defaults filled), its
+  `body`, `path` and `blocked_by`; an annotation's fields, `body` and `path`; `next` gives `{"handoff", "next",
+  "annotations"}`, `pick` a list of the cards it would pick (`-n`). Neither markdown nor json is ever coloured.
+- Machine defaults without typing them (environment variables): `AGENDA_COLOR` and `AGENDA_FORMAT` (an option given wins).
+
+### 5.1 Many cards at once: new --from-file
+
+A card's id is given only when it is written, so cards written together cannot name each other by id. In the file,
+each card has a `key` of its own, and `depends`/`relates` name either another card's key in the same file or an
+existing card's id:
+
+```toml
+[defaults]                 # optional: what every card shares (any field but key and title)
+kind = "T"
+priority = 3
+date = "2026-10-21"
+
+[[card]]
+key = "parser"             # local to this file; not id-shaped (not "T-4")
+title = "Write the parser"
+priority = 2
+size = "M"
+description = """What, why, where to start."""
+accept = ["it parses every file in tests/data"]   # one text or a list
+depends = ["T-3"]          # an existing card
+files = ["src/parse.py"]
+next = true
+
+[[card]]
+key = "use"
+title = "Use the parser"
+depends = ["parser"]       # the card above
+relates = ["T-1"]
+note = "Anything else."
+```
+
+The fields are `agenda new`'s: `key`, `kind`, `title`, `priority`, `size`, `description`, `accept`, `depends`,
+`relates`, `files`, `note`, `next`, `date`; a card's own value wins over `[defaults]`. `agenda new --from-file FILE`
+checks the whole file first and writes nothing (exit 2, every problem listed) on: TOML that does not parse, an
+unknown key or a value of the wrong type, a card without a title or kind, a kind or priority the backlog does not
+have, a key used twice or shaped like an id, a reference that is neither a key in the file nor a card, or a cycle in
+`depends`. Then it gives ids in file order (the next free number of each kind), replaces the keys, writes every card
+and prints `key -> id  title` for each (`-` for a card without a key). `--dry-run` prints the same and writes nothing;
+`-` as FILE reads the file from stdin. The keys are not stored: the cards name each other by id from then on.
+
+### 5.2 Moving cards to another backlog: move
+
+When a project is split in two, or a card was filed in the wrong backlog, `agenda move ID... --to PATH` carries the
+cards across. The cards come from the backlog found as usual (7); `--to` names the backlog folder they go to (the
+folder holding `todo.toml`). A host program (8) may give backlogs keys, and then `--to KEY` works too and
+references across backlogs read `KEY:ID`; without a key a backlog is referred to by its folder.
+
+```bash
+agenda move T-19 T-22 D-8 --to ../other-project/todo --dry-run
+```
+
+What it does, in order:
+
+- **Ids.** A card keeps its id when the target has no card by that id, so what already names it (commit messages,
+  design documents, the other project's notes) stays true. A clash gets a new id: the next number of its kind above
+  every id there or kept, in id order. `--renumber` gives every card a new id that way (F-19, F-22 become F-1, F-2
+  when the target has no F card). Annotations are numbered the same way. A card's kind must exist there; if not, the
+  error prints the `agenda init --kind` line that adds it.
+- **Links.** `depends` and `relates` between moved cards follow them to the new ids. A link that would cross the two
+  backlogs (a moved card on one that stays, or a staying card on one that moves) is taken out of the field and
+  written as a line in the card's Notes, naming the other side as `KEY:ID` (`depends game:F-20`; `F-20 in <folder>` for a backlog without a key):
+  links resolve within one backlog only, so `pick` no longer counts such a dependency as blocking.
+- **Text.** In the moved cards' text, ids of other moved cards become their new ids, ids of cards and annotations
+  that stay read `KEY:ID`, and `KEY:ID` naming the target itself becomes a plain id. A word only counts as an id when
+  it is one of the source backlog's (`UTF-8` is left alone). The staying side's text is not rewritten: the stubs
+  catch it.
+- **Annotations.** Every annotation naming a moved card is copied to the target with the next free `N-` id, its
+  `cards` the moved ones' new ids, its text carried as above and a line saying where it came from (and which of its
+  cards stayed). The original stays (annotations are history) with a line naming its copy; it is unpinned when all
+  its cards moved, and the copy keeps the pin. Handoffs are not copied: they belong to the session that wrote them.
+- **Stubs.** Each moved card's file in the source becomes a stub: same id and title, status `moved`, the date as
+  `done`, and one line, `Moved to KEY:ID on DATE:` and the command that shows it there (`agenda show ID --dir "<folder>"`). Old references (in commits,
+  handoffs, other cards' text) still lead somewhere, and the old id is never given out again.
+
+Everything is planned first: nothing is written when an id is not a card (an annotation moves with its cards), a card
+was already moved, the target lacks a kind or priority, or the move would leave `agenda check` a new problem in either
+backlog. It prints old -> new for the cards and annotations, and every link it cut (marking a dependency on an open
+card, which no longer blocks); `--dry-run` prints the same and writes nothing. A backlog no key names (a plain
+folder) is referred to as `ID in <folder>`. Commit each backlog in its own repository, each commit naming the
+other's subject.
+
+### 5.3 A card as an agent's prompt: brief
+
+A coordinator starting agents on parts of the work gives each one a card, a write set and the rules. `agenda brief ID
+--writes PATH...` prints that prompt, ready to pass on:
+
+```bash
+agenda brief T-24 --writes src/encounter/ tests/test_encounter.py
+```
+
+| Part | What |
+|---|---|
+| `# Task: ID title` | who the agent works for (the backlog's owner and its folder) and that the coordinator owns the plan, the shared files, the backlog and the commits |
+| `## Your write set` | the `--writes` paths (files, folders, globs), relative to the folder the backlog belongs to (the one above it); without any, a line telling the agent to ask for its write set first |
+| `## Read first` | references, never copies: the `--read` ones first, then what the card's text names. A Markdown document (`DESIGN.md 8`) is looked up by name under the owner's folder (`.git`, `node_modules`, `.venv` and `__pycache__` skipped) and given with its section (`docs/DESIGN.md section 8`), or marked not found; backticked paths that exist; then the card's `files`. Each file once. A host program (8) may name its own documents by a command instead. |
+| `## The card` | the card as `show` prints it, its headings nested one level down: fields, text, related cards, the annotations naming it (handoffs left out: they are the coordinator's) |
+| `## The agent brief` | the repository's `tools/AGENT_BRIEF.md`, less its title and opening (everything before its first `## ` heading, which speaks to the coordinator): paths, what the agent may write, validation, the report format. Without one, a short generic set of the same rules |
+
+**Overlapping write sets.** Parallel agents must have disjoint write sets. Each brief with `--writes` is recorded on
+this machine (`AGENDA_HOME/briefs.json`, by default under `%LOCALAPPDATA%\agenda` or
+`~/.local/share/agenda`: the backlog, the card, the paths, the time); briefing a card again replaces its
+record. A warning on stderr names any path that overlaps one briefed for another card that is still open and was
+briefed in the last 24 hours (equal paths, a folder holding a file, a glob matching): if that agent has finished,
+ignore it. `--no-record` prints the prompt and records nothing. The prompt goes to stdout, the warnings to stderr,
+so `agenda brief ... > prompt.md` keeps them apart. One card is one agent's work: to split a card among agents, make it
+several cards (`new --from-file`, 5.1).
+
+## 6. Importing a Markdown backlog
+
+`agenda import FILE` reads a backlog written as Markdown sections and writes one card per `### ID Title` section:
+
+- the section's text becomes the Description, unchanged, except two bullets: `- **Done when:** ...` becomes the
+  Acceptance criteria, and `- **Size:** S. **Depends on:** ...` gives `size` and `depends` (its text is kept in Notes);
+  "Depends on: nothing; H-7 would help" names helpers, not blockers, so those ids become `relates`;
+- an id struck through (`~~T-7~~`) in its heading or in a quick index, or a heading ending `(done YYYY-MM-DD)`, makes
+  the card done; a trailing `(... date ...)` in the heading is kept in Notes, and dates give `created` and `done`;
+- other ids the card mentions become `relates`; backticked paths in its Start here and Related bullets become `files`;
+- `## K: name` headings name the kinds (one with "user" or "person" in its name gets `agent = false`); a `## Status`
+  section becomes a pinned annotation; the preamble, the quick index and any other text become annotations.
+
+Priorities start at the default; set them, and the next markers, after importing (`agenda edit ID --priority N
+--next`), then `agenda check`. `--dry-run` lists what it would write. Measured on two real backlogs: every word kept
+except the `Done when:` labels, whose text moved under the Acceptance criteria heading.
+
+## 7. Finding the backlog
+
+The first that applies:
+
+1. `--dir PATH`: the backlog folder (every command takes it);
+2. `AGENDA_BACKLOG`: the same, from the environment;
+3. walking up from the current folder, the first folder holding a `todo/todo.toml`.
+
+No backlog found is an error (exit 2) that says to run `agenda init`, which makes `./todo` (or `--dir`). The folder
+above the backlog is its owner: the paths of a write set and the agent brief (5.3) are relative to it.
+
+## 8. Inside another program
+
+agenda is one module, `agenda/cli.py`, standard library only. A program with its own idea of where backlogs live (a
+harness serving many projects) embeds it instead of forking it: subclass `agenda.cli.Host`, override what differs,
+call `agenda.cli.set_host(host)`, then `agenda.cli.main(argv, prog="yourtool cards")`. What a host supplies:
+
+| Member | What |
+|---|---|
+| `prog`, `name`, `doc` | the command as typed (`yourtool cards`), what hints put before a subcommand, how messages name the manual |
+| `env_backlog`, `env_color`, `env_format` | the environment variables read, the first that is set winning (a host keeps its old names working by listing them first) |
+| `named_backlog()` | the backlog the host's own options name, tried after `--dir` and the environment |
+| `backlog_in(folder)` | the backlog a folder's own configuration names, asked of each folder on the walk up, before `todo/todo.toml` |
+| `owner(root)` | `(key, folder)` for a backlog: the key that names it in `KEY:ID` references, the folder its paths are relative to |
+| `move_target(to)` | the backlog `move --to KEY` names |
+| `show_cmd(...)`, `init_kind_cmd(...)` | the command lines printed in stubs and errors, as they run under the host |
+| `state_dir()`, `home_name` | where `briefs.json` is kept on this machine |
+| `brief_file`, `brief_skip`, `read_hint`, `docs_cmd`, `doc_ref(name, section)`, `skip_dir(name)` | the agent brief's path and the lines of it to leave out; how the host's own documents are named in a brief's Read first |
+| `which`, `epilog`, `find_hint`, `to_metavar`, `to_help`, `errors` | help text on how a backlog is found, and the host's exception types that mean exit 2 |
+
+The defaults are the standalone command; nothing in a host is needed to read a backlog, so `agenda check --dir PATH`
+works on a host's backlog too.

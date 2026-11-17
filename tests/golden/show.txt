@@ -1,0 +1,81 @@
+T-1  Parse the `myproject.toml` key and much more and much more and much more and much more and much more and much more and much more and much more 
+kind T (engineering) · priority 1 (now) · open · size S · created 2026-01-02 · NEXT
+files: myproject/todo.py
+file: <backlog>/T-1.md
+
+## Description
+
+What: read the key on 2026-01-02.
+
+```
+key = "x"
+```
+
+Then **check** it.
+
+## Acceptance criteria
+
+- the key is read
+- a bad key is an error
+
+## Notes
+
+related cards:
+  T-2     b P3  2026-01-03        Use the key | everywhere   (depends on it)
+
+----------------------------------------
+annotation:
+N-1  2026-01-05  Do T-1 first  by a test
+cards: T-1, T-2
+
+## Why
+
+T-2 reads its key.
+
+----------------------------------------
+handoff: N-2  2026-01-06  Handoff 2026-01-06  [pinned]   (`agenda show N-2` prints it; `agenda next` shows it first)
+
+============================================================
+
+T-2  Use the key | everywhere
+kind T (engineering) · priority 3 (normal) · open · created 2026-01-03
+depends on: T-1   (BLOCKED by open T-1)
+relates to: U-1
+file: <backlog>/T-2.md
+
+## Description
+
+Builds on T-1.
+
+## Acceptance criteria
+
+(to write: when is it done)
+
+## Notes
+
+related cards:
+  T-1    *  P1  2026-01-02  S     Parse the `myproject.toml` key and much more and much more and much more and much m...   (it depends on)
+  U-1       P2  2026-01-01        Decide the default   (relates)
+
+----------------------------------------
+annotation:
+N-1  2026-01-05  Do T-1 first  by a test
+cards: T-1, T-2
+
+## Why
+
+T-2 reads its key.
+
+============================================================
+
+N-1  2026-01-05  Do T-1 first  by a test
+cards: T-1, T-2
+
+## Why
+
+T-2 reads its key.
+  T-1    *  P1  2026-01-02  S     Parse the `myproject.toml` key and much more and much more and much more and much m...
+  T-2     b P3  2026-01-03        Use the key | everywhere
+
+============================================================
+

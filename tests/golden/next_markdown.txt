@@ -1,0 +1,44 @@
+## Handoff
+
+### N-2: Handoff 2026-01-06 (pinned)
+
+2026-01-06, by a test; cards: T-1
+
+#### Done this session
+- T-3
+
+#### State
+- tests pass
+
+#### Next
+- T-1
+
+## Next
+
+### T-1: Parse the `myproject.toml` key and much more and much more and much more and much more and much more and much more and much more and much more 
+
+kind T (engineering) · priority 1 (now) · open · size S · created 2026-01-02 · NEXT
+- files: myproject/todo.py
+
+#### Description
+
+What: read the key on 2026-01-02.
+
+```
+key = "x"
+```
+
+Then **check** it.
+
+#### Acceptance criteria
+
+- the key is read
+- a bad key is an error
+
+#### Notes
+
+#### Related cards
+
+| id | marks | P | created | size | title | |
+|---|---|---|---|---|---|---|
+| T-2 | `b` | P3 | 2026-01-03 |  | Use the key \| everywhere | depends on it |

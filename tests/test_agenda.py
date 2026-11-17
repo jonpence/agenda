@@ -1,0 +1,703 @@
+"""agenda on a throwaway backlog: init, new, pick (priority, then oldest; blocked and person-only kinds left out),
+next with annotations, show with related cards both ways, done unblocking, edit, check, finding the backlog, import
+of a Markdown backlog keeping its text, move and brief; and what a host program supplies (KeyHost: keys that name
+backlogs, its own documents, its own way to find a backlog)."""
+import os
+import re
+import sys
+import textwrap
+
+import pytest
+
+from agenda import cli as T
+
+
+def run(capsys, *argv):
+    rc = T.main(list(argv))
+    return rc, capsys.readouterr().out
+
+
+@pytest.fixture
+def backlog(tmp_path, capsys):
+    d = str(tmp_path / "todo")
+    assert T.main(["init", "--dir", d, "--name", "test", "--kind", "T=engineering", "--kind", "U=needs the user",
+                   "--user-kind", "U"]) == 0
+    capsys.readouterr()
+    return d
+
+
+def test_new_pick_and_order(backlog, capsys):
+    d = backlog
+    run(capsys, "new", "--dir", d, "T", "later work", "--priority", "4", "--date", "2026-01-01")
+    run(capsys, "new", "--dir", d, "T", "urgent but new", "--priority", "2", "--date", "2026-03-01")
+    run(capsys, "new", "--dir", d, "T", "urgent and old", "--priority", "2", "--date", "2026-02-01")
+    run(capsys, "new", "--dir", d, "U", "a person decides", "--priority", "1", "--date", "2026-01-01")
+    rc, out = run(capsys, "pick", "--dir", d)
+    assert rc == 0 and out.startswith("T-3  urgent and old")        # P2 before P4; oldest of the P2s; U left out
+    assert "1 for a person" in out
+    rc, out = run(capsys, "pick", "--dir", d, "--any-kind")
+    assert out.startswith("U-1")
+    assert T.main(["new", "--dir", d, "X", "no such kind"]) == 2
+
+
+def test_blocked_done_unblocks(backlog, capsys):
+    d = backlog
+    run(capsys, "new", "--dir", d, "T", "first", "--priority", "3")
+    run(capsys, "new", "--dir", d, "T", "second", "--priority", "1", "--depends", "T-1")
+    rc, out = run(capsys, "pick", "--dir", d)
+    assert out.startswith("T-1") and "1 blocked" in out               # T-2 is more urgent but blocked
+    rc, out = run(capsys, "done", "--dir", d, "T-1", "--note", "tested by hand")
+    assert "now unblocked: T-2" in out
+    c = T.Backlog(d).cards["T-1"]
+    assert c.status == "done" and c.done and "Done" in c.section("Notes") and "tested by hand" in c.section("Notes")
+    rc, out = run(capsys, "pick", "--dir", d)
+    assert out.startswith("T-2")
+
+
+def test_show_related_and_annotations(backlog, capsys):
+    d = backlog
+    run(capsys, "new", "--dir", d, "T", "base")
+    run(capsys, "new", "--dir", d, "T", "builds on it", "--depends", "T-1", "--next", "--accept", "it works")
+    run(capsys, "annotate", "--dir", d, "T-1", "T-2", "--title", "Do T-1 first", "--note", "T-2 reuses its parser.")
+    run(capsys, "annotate", "--dir", d, "--title", "Focus: the parser", "--pin")
+    rc, out = run(capsys, "show", "--dir", d, "T-1")
+    assert "T-2" in out and "(depends on it)" in out and "Do T-1 first" in out and "T-2 reuses its parser." in out
+    rc, out = run(capsys, "next", "--dir", d)
+    assert out.startswith("no handoff yet") and "T-2  builds on it" in out
+    assert "Focus: the parser" in out and "it works" in out
+    rc, out = run(capsys, "notes", "--dir", d)
+    assert out.index("Focus: the parser") < out.index("Do T-1 first")    # pinned first
+
+
+HANDOFF = "## Done this session\n- built the parser\n\n## State\n- verified: tests\n\n## Next\n- T-2\n"
+
+
+def test_handoff_is_what_next_shows_first(backlog, capsys):
+    d = backlog
+    run(capsys, "new", "--dir", d, "T", "one", "--next")
+    run(capsys, "new", "--dir", d, "T", "two")
+    run(capsys, "annotate", "--dir", d, "--title", "Long-lived focus", "--pin")
+    rc, out = run(capsys, "handoff", "--template")
+    assert "## Done this session" in out and "## Watch out" in out
+    assert T.main(["handoff", "--dir", d, "--note", "just a line"]) == 2          # sections missing
+    rc, out = run(capsys, "handoff", "--dir", d, "--note", HANDOFF, "--next", "T-2", "--author", "a model")
+    assert rc == 0 and "marked next: T-2" in out
+    B = T.Backlog(d)
+    assert not B.cards["T-1"].next and B.cards["T-2"].next                      # --next sets exactly these
+    rc, out = run(capsys, "next", "--dir", d)
+    assert out.startswith("HANDOFF from the last session") and "built the parser" in out
+    assert out.index("built the parser") < out.index("T-2  two") and "Long-lived focus" in out
+    rc, out = run(capsys, "handoff", "--dir", d, "--note", HANDOFF.replace("parser", "lexer"))
+    assert "unpinned the previous handoff: N-2" in out
+    B = T.Backlog(d)
+    assert not B.notes["N-2"].pinned and B.notes["N-3"].pinned and B.notes["N-1"].pinned   # focus note untouched
+    rc, out = run(capsys, "next", "--dir", d)
+    assert "built the lexer" in out and "built the parser" not in out
+    rc, out = run(capsys, "handoff", "--dir", d, "--last")
+    assert "built the lexer" in out
+    assert B.check() == []
+
+
+def test_edit_and_check(backlog, capsys):
+    d = backlog
+    run(capsys, "new", "--dir", d, "T", "a card")
+    assert T.main(["edit", "--dir", d, "T-1", "--priority", "1", "--add", "files=src/x.py", "--next",
+                   "--section", "Acceptance criteria", "- passes", "--section", "Description", "new text",
+                   "--append-note", "seen"]) == 0
+    c = T.Backlog(d).cards["T-1"]
+    assert c.priority == 1 and c.files == ["src/x.py"] and c.next and c.section("Acceptance criteria") == "- passes"
+    assert c.section("Description") == "new text"
+    assert "seen" in c.section("Notes")
+    assert T.main(["edit", "--dir", d, "T-1", "--add", "relates=T-9"]) == 2           # no such card
+    assert T.main(["edit", "--dir", d, "T-1"]) == 2                                   # nothing to change
+    rc, out = run(capsys, "check", "--dir", d)
+    assert rc == 0
+    card = os.path.join(d, "T-1.md")
+    with open(card, encoding="utf-8") as f:
+        text = f.read().replace('priority = 1', 'priority = 9')
+    with open(card, "w", encoding="utf-8") as f:
+        f.write(text.replace('kind = "T"', 'kind = "Q"'))
+    rc, out = run(capsys, "check", "--dir", d)
+    assert rc == 1 and "priority 9" in out and "kind 'Q'" in out
+
+
+CARDS = textwrap.dedent('''\
+    [defaults]
+    kind = "T"
+    date = "2026-10-01"
+
+    [[card]]
+    key = "use"
+    title = "Use the parser"
+    depends = ["parser"]                # a card further down the file
+    relates = ["T-1"]                   # an existing card
+
+    [[card]]
+    key = "parser"
+    title = "Write the parser"
+    priority = 2
+    size = "M"
+    description = """Parse it."""
+    accept = "it parses"
+    files = ["src/p.py"]
+    next = true
+
+    [[card]]
+    title = "Ask the user"
+    kind = "U"
+    relates = ["use", "parser"]
+    ''')
+
+
+def test_edit_many_and_every_edit_prints(backlog, capsys, monkeypatch):
+    import io
+    d = backlog
+    for i in range(7):
+        run(capsys, "new", "--dir", d, "T", f"card {i}", "--next")
+    rc, out = run(capsys, "next", "--dir", d)
+    assert "7 cards are marked next" in out and "--no-next" in out
+    rc, out = run(capsys, "edit", "--dir", d, "T-2", "T-3", "T-4", "T-5", "T-6", "T-7", "--no-next")
+    assert rc == 0 and [ln.split(":")[0] for ln in out.splitlines()] == ["T-2", "T-3", "T-4", "T-5", "T-6", "T-7"]
+    rc, out = run(capsys, "next", "--dir", d)
+    assert "marked next" not in out and "T-1" in out
+    rc, _ = run(capsys, "edit", "--dir", d, "T-1", "T-99", "--no-next")   # one unknown id: nothing written
+    assert rc == 2 and T.Backlog(d).cards["T-1"].next
+    monkeypatch.setattr(T, "_STDIN", [])
+    monkeypatch.setattr("sys.stdin", io.StringIO("from stdin"))
+    rc, out = run(capsys, "edit", "--dir", d, "T-1", "T-2", "--append-note", "-")        # stdin read once, for both
+    B = T.Backlog(d)
+    assert rc == 0 and out.count("notes updated") == 2
+    assert all("from stdin" in B.cards[i].section("Notes") for i in ("T-1", "T-2"))
+    rc, _ = run(capsys, "edit", "--dir", d, "T-1", "T-2", "--title", "one title")
+    assert rc == 2
+    # every successful edit prints its line, also chained as agents do (a report of a missing line: not reproduced in a pipe)
+    lines = []
+    for args in (("edit", "T-3", "--add", "relates=T-4", "--append-note", "x"), ("edit", "T-4", "--priority", "2"),
+                 ("done", "T-5"), ("edit", "T-6", "--set", "size=S")):
+        rc, out = run(capsys, args[0], "--dir", d, *args[1:])
+        assert rc == 0
+        lines += out.splitlines()[:1]
+    assert [ln.split(" ")[0].rstrip(":") for ln in lines] == ["T-3", "T-4", "T-5", "T-6"]
+
+
+def test_new_from_file_resolves_keys(backlog, tmp_path, capsys):
+    d = backlog
+    run(capsys, "new", "--dir", d, "T", "existing")
+    f = tmp_path / "cards.toml"
+    f.write_text(CARDS, encoding="utf-8")
+    rc, out = run(capsys, "new", "--dir", d, "--from-file", str(f), "--dry-run")
+    assert rc == 0 and "use    -> T-2" in out and "parser -> T-3" in out and "-      -> U-1" in out
+    assert "dry run" in out and sorted(T.Backlog(d).cards) == ["T-1"]           # nothing written
+    rc, out = run(capsys, "new", "--dir", d, "--from-file", str(f))
+    assert rc == 0 and "3 card(s) written" in out
+    B = T.Backlog(d)
+    use, parser, ask = B.cards["T-2"], B.cards["T-3"], B.cards["U-1"]
+    assert use.depends == ["T-3"] and use.relates == ["T-1"] and use.created == "2026-10-01"
+    assert parser.priority == 2 and parser.size == "M" and parser.next and parser.files == ["src/p.py"]
+    assert parser.section("Description") == "Parse it." and parser.section("Acceptance criteria") == "- it parses"
+    assert ask.relates == ["T-2", "T-3"] and ask.priority == 3
+    assert B.check() == []
+    rc, out = run(capsys, "pick", "--dir", d)
+    assert out.startswith("T-3")                     # T-2 is blocked by T-3; U is a person's
+
+
+def test_new_from_stdin(backlog, monkeypatch, capsys):
+    import io
+    monkeypatch.setattr("sys.stdin", io.StringIO('[[card]]\nkey = "a"\nkind = "T"\ntitle = "From stdin"\n'))
+    rc, out = run(capsys, "new", "--dir", backlog, "--from-file", "-")
+    assert rc == 0 and "a -> T-1" in out and T.Backlog(backlog).cards["T-1"].title == "From stdin"
+
+
+@pytest.mark.parametrize("text, says", [
+    ('[[card]]\nkey = "a"\nkind = "T"\ntitle = "x"\ndepends = ["b"]\n'
+     '[[card]]\nkey = "b"\nkind = "T"\ntitle = "y"\ndepends = ["a"]\n', "cycle: a -> b -> a"),
+    ('[[card]]\nkind = "T"\ntitle = "x"\ndepends = ["nowhere"]\n', "'nowhere', which is neither"),
+    ('[[card]]\nkind = "T"\ntitle = "x"\ncolour = "red"\n', "unknown key 'colour'"),
+    ('[[card]]\nkind = "Q"\ntitle = "x"\n', "kind 'Q' is not in"),
+    ('[[card]]\ntitle = "x"\n', "no kind"),
+    ('[[card]]\nkind = "T"\n', "no title"),
+    ('[[card]]\nkind = "T"\ntitle = "x"\npriority = 9\n', "priority 9"),
+    ('[[card]]\nkey = "T-7"\nkind = "T"\ntitle = "x"\n', "looks like a card id"),
+    ('[[card]]\nkey = "a"\nkind = "T"\ntitle = "x"\n[[card]]\nkey = "a"\nkind = "T"\ntitle = "y"\n', "key 'a' is also"),
+    ('[[card]]\nkind = "T"\ntitle = "x"\nnext = "yes"\n', "next must be true or false"),
+    ('[[card]]\nkind = "T"\ntitle = "x"\ndate = "21/10/2026"\n', "not YYYY-MM-DD"),
+    ('cards = 1\n', "unknown top-level key 'cards'"),
+    ('[[card]\n', "not valid TOML"),
+])
+def test_new_from_file_writes_nothing_on_a_problem(backlog, tmp_path, capsys, text, says):
+    f = tmp_path / "bad.toml"
+    f.write_text(text + '[[card]]\nkey = "fine"\nkind = "T"\ntitle = "a sound card"\n', encoding="utf-8")
+    assert T.main(["new", "--dir", backlog, "--from-file", str(f)]) == 2
+    assert says in capsys.readouterr().err
+    assert T.Backlog(backlog).cards == {}
+
+
+def test_new_from_file_takes_no_card_options(backlog, tmp_path, capsys):
+    f = tmp_path / "c.toml"
+    f.write_text('[[card]]\nkind = "T"\ntitle = "x"\n', encoding="utf-8")
+    assert T.main(["new", "--dir", backlog, "--from-file", str(f), "--priority", "1"]) == 2
+    assert T.main(["new", "--dir", backlog, "T", "x", "--from-file", str(f)]) == 2
+    assert T.main(["new", "--dir", backlog, "T"]) == 2                          # no title
+    assert "--priority" in capsys.readouterr().err
+
+
+def test_list_filters(backlog, capsys):
+    d = backlog
+    run(capsys, "new", "--dir", d, "T", "parser work", "--files", "src/parse.py")
+    run(capsys, "new", "--dir", d, "T", "docs work", "--priority", "5")
+    run(capsys, "done", "--dir", d, "T-2")
+    rc, out = run(capsys, "list", "--dir", d)
+    assert "T-1" in out and "T-2" not in out
+    rc, out = run(capsys, "list", "--dir", d, "--all")
+    assert "T-2" in out
+    rc, out = run(capsys, "list", "--dir", d, "--file", "*.py")
+    assert "T-1" in out
+    rc, out = run(capsys, "list", "--dir", d, "--grep", "DOCS", "--all")
+    assert "T-2" in out and "T-1" not in out
+
+
+def test_finding_the_backlog(tmp_path, monkeypatch, capsys):
+    repo = tmp_path / "repo"
+    (repo / "src" / "deep").mkdir(parents=True)
+    monkeypatch.chdir(repo / "src" / "deep")
+    assert T.main(["list"]) == 2                                           # no backlog at or above here
+    assert "give --dir, or make one (`agenda init`)" in capsys.readouterr().err
+    assert T.main(["init", "--dir", str(repo / "todo"), "--kind", "T=engineering"]) == 0
+    assert T.main(["new", "T", "found from a subfolder"]) == 0             # walking up to todo/todo.toml
+    assert os.path.isfile(repo / "todo" / "T-1.md")
+    monkeypatch.chdir(tmp_path)
+    assert T.main(["list"]) == 2
+    monkeypatch.setenv("AGENDA_BACKLOG", str(repo / "todo"))               # the environment names it
+    rc, out = run(capsys, "list")
+    assert "found from a subfolder" in out
+    other = tmp_path / "other" / "todo"
+    assert T.main(["init", "--dir", str(other), "--kind", "T=engineering"]) == 0   # --dir wins over the environment
+    assert "found from a subfolder" not in run(capsys, "list", "--dir", str(other))[1]
+
+
+def test_a_host_finds_backlogs_its_own_way(tmp_path, monkeypatch, capsys):
+    """A host's configuration file names the backlog on the walk up (before todo/todo.toml), and its own option names
+    one from anywhere; its exceptions are usage errors."""
+    class Refused(Exception):
+        pass
+
+    class H(T.Host):
+        prog, name, errors, named = "host cards", "cards", (Refused,), None
+
+        def backlog_in(self, folder):
+            if os.path.isfile(os.path.join(folder, "host.cfg")):
+                return os.path.join(folder, "tasks")
+
+        def named_backlog(self):
+            if self.named == "bad":
+                raise Refused("no such project")
+            return self.named
+    h = H()
+    monkeypatch.setattr(T, "HOST", h)
+    proj = tmp_path / "proj"
+    (proj / "sub").mkdir(parents=True)
+    (proj / "host.cfg").write_text("", encoding="utf-8")
+    monkeypatch.chdir(proj / "sub")
+    assert T.main(["list"]) == 2                                           # the project has no backlog yet
+    assert "`host cards init` makes one" in capsys.readouterr().err
+    assert T.main(["init", "--kind", "T=engineering"]) == 0
+    assert os.path.isfile(proj / "tasks" / "todo.toml")
+    assert T.main(["new", "T", "in the host's folder"]) == 0
+    monkeypatch.chdir(tmp_path)
+    assert T.main(["list"]) == 2
+    h.named = str(proj / "tasks")
+    assert "in the host's folder" in run(capsys, "list")[1]
+    h.named = "bad"
+    assert T.main(["list"]) == 2 and "host cards: no such project" in capsys.readouterr().err
+    assert "`cards handoff` writes one" in run(capsys, "next", "--dir", str(proj / "tasks"))[1]   # hints use the host's name
+
+
+OLD = textwrap.dedent("""\
+    # A backlog
+
+    Every task.
+
+    ## Status (2026-02-01)
+
+    Next: do T-2.
+
+    ## Quick index
+
+    | ID | Title |
+    |---|---|
+    | ~~T-1~~ | ~~Old~~ |
+
+    ## T: engineering and verification
+
+    ### T-1 An old task (2026-01-05)
+    - **Size:** S. **Depends on:** nothing; T-2 would help.
+    - **What:** fix the `src/a.py` parser.
+    - **Start here:** `src/a.py`.
+    - **Done when:** it parses
+      every file.
+
+    ### T-2 A new task (asked 2026-02-01)
+    - **Size:** M. **Depends on:** T-1.
+    - **What:** use it.
+
+    ## U: needs the user
+
+    ### U-1 Decide something
+    - **What:** the user's call.
+    """)
+
+
+def test_import_keeps_text_and_structure(backlog, tmp_path, capsys):
+    src = tmp_path / "TODO.md"
+    src.write_text(OLD, encoding="utf-8")
+    rc, out = run(capsys, "import", "--dir", backlog, str(src), "--date", "2026-01-01")
+    assert rc == 0
+    B = T.Backlog(backlog)
+    t1, t2, u1 = B.cards["T-1"], B.cards["T-2"], B.cards["U-1"]
+    assert t1.status == "done" and t1.title == "An old task" and t1.created == "2026-01-05"
+    assert t1.depends == [] and "T-2" in t1.relates                 # "nothing; T-2 would help" is not a dependency
+    assert t1.section("Acceptance criteria") == "it parses\nevery file." and t1.files == ["src/a.py"]
+    assert "fix the `src/a.py` parser" in t1.section("Description") and t1.size == "S"
+    assert t2.depends == ["T-1"] and t2.created == "2026-02-01" and t2.size == "M"
+    assert not B.agent_kind("U") and u1.open
+    pinned = [n for n in B.notes.values() if n.pinned]
+    assert len(pinned) == 1 and "do T-2" in pinned[0].body
+    assert B.check() == []
+    assert T.main(["import", "--dir", backlog, str(src)]) == 2       # the cards exist now
+    assert T.main(["import", "--dir", backlog, str(src), "--replace"]) == 0
+
+
+@pytest.fixture
+def shown(backlog, capsys):
+    """A backlog to print: an urgent card marked next with a long title, one blocked on it, one done, an annotation."""
+    d = backlog
+    run(capsys, "new", "--dir", d, "T", "urgent " + "and long " * 14, "--priority", "1", "--next")
+    run(capsys, "new", "--dir", d, "T", "waits | on T-1", "--depends", "T-1", "--size", "S")
+    run(capsys, "new", "--dir", d, "T", "finished")
+    run(capsys, "done", "--dir", d, "T-3")
+    run(capsys, "annotate", "--dir", d, "T-1", "--title", "Start here", "--note", "## Why\n\nIt is urgent.", "--pin")
+    return d
+
+
+VIEWS = [("list", "--all"), ("next",), ("next", "--show"), ("show", "T-1", "T-2", "N-1"), ("notes",),
+         ("notes", "--full"), ("pick",), ("pick", "-n", "3")]
+
+
+def test_color_only_when_asked_or_on_a_terminal(shown, capsys, monkeypatch):
+    """auto is plain when captured (a pipe, an agent), and so is NO_COLOR; never and auto print the same bytes;
+    always paints, and only the escapes differ."""
+    import re
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    def words(text):       # the text without escapes, separator lines and the rules drawn around headings
+        lines = re.sub(r"\x1b\[[0-9;]*m", "", text).split("\n")
+        lines = [re.sub(r"^(#+) [═─]{3} (.*?) [═─]+$", r"\1 \2", ln) for ln in lines]
+        lines = ["Acceptance criteria:" if ln == "## Acceptance criteria" else ln for ln in lines]   # --brief
+        return [ln for ln in lines if not (ln.strip() and set(ln.strip()) <= T.RULES)]
+    for view in VIEWS:
+        _, plain = run(capsys, *view, "--dir", shown)
+        assert "\x1b[" not in plain and "─" not in plain, view
+        assert run(capsys, *view, "--dir", shown, "--color", "never")[1] == plain, view
+        _, painted = run(capsys, *view, "--dir", shown, "--color", "always")
+        assert "\x1b[" in painted and words(painted) == words(plain), view
+    assert T.color_wanted("auto", type("Tty", (), {"isatty": lambda self: True})())
+    monkeypatch.setenv("NO_COLOR", "1")
+    assert not T.color_wanted("auto", type("Tty", (), {"isatty": lambda self: True})())
+    assert T.color_wanted("always") and not T.color_wanted("never")
+    monkeypatch.setenv("AGENDA_COLOR", "always")
+    assert "\x1b[" in run(capsys, "list", "--dir", shown)[1]                   # the machine default
+    assert "\x1b[" not in run(capsys, "list", "--dir", shown, "--color", "never")[1]
+    assert "\x1b[" not in run(capsys, "list", "--dir", shown, "--format", "json")[1]   # json and markdown: never
+    monkeypatch.setenv("AGENDA_COLOR", "sometimes")
+    with pytest.raises(SystemExit):
+        T.main(["list", "--dir", shown])
+
+
+def test_what_colour_picks_out(backlog, capsys, monkeypatch):
+    """In colour: `code` orange, fenced blocks white, dates underlined, **bold**, the backlog's ids cyan (not any
+    WORD-1 such as UTF-8), and headings drawn `## ═══ Title ═══...` across the text width (no rule lines)."""
+    d = backlog
+    run(capsys, "new", "--dir", d, "T", "first")
+    body = ("Run `todo next` on 2026-10-21; **only** after T-1, never UTF-8.\n\n```\n`not code` 2026-01-01\n```")
+    run(capsys, "new", "--dir", d, "T", "second, see `T-1`", "--description", body, "--accept", "it works")
+    monkeypatch.setenv("COLUMNS", "50")
+    _, out = run(capsys, "show", "T-2", "--dir", d, "--color", "always")
+    esc = "\x1b["
+    assert f"{esc}38;5;208m`todo next`{esc}0m" in out                     # inline code: orange
+    assert f"{esc}4m2026-10-21{esc}0m" in out                              # a date: underlined
+    assert f"{esc}1monly{esc}0m" in out                                    # **bold**
+    assert f"{esc}36mT-1{esc}0m" in out and f"{esc}36mUTF-8" not in out    # a real id only
+    assert f"{esc}97m`not code` 2026-01-01{esc}0m" in out                  # inside a fence: white, nothing else
+    assert f"{esc}97m```{esc}0m" in out
+    import re
+    plain = [re.sub(r"\x1b\[[0-9;]*m", "", ln) for ln in out.split("\n")]
+    heads = [ln for ln in plain if ln.startswith("## ")]
+    assert heads[0] == "## ═══ Description " + "═" * (50 - len("## ═══ Description ")) and all(len(h) == 50 for h in heads)
+    assert [h.split()[2] for h in heads] == ["Description", "Acceptance", "Notes"]
+    assert not any(ln.strip() and set(ln.strip()) <= T.RULES for ln in plain)   # no bare rule lines
+    monkeypatch.setenv("COLUMNS", "300")
+    out = run(capsys, "show", "T-2", "--dir", d, "--color", "always")[1]
+    assert max(len(re.sub(r"\x1b\[[0-9;]*m", "", ln)) for ln in out.split("\n") if "═" in ln) == T.WIDTH
+    assert f"{esc}1msecond, see {esc}0m{esc}38;5;208m`T-1`{esc}0m" in out  # the title stays bold around the code
+
+
+def test_formats(shown, capsys, monkeypatch):
+    import json
+    _, table = run(capsys, "list", "--dir", shown)
+    _, wide = run(capsys, "list", "--dir", shown, "--format", "wide")
+    assert "..." in table and "..." not in wide and "and long " * 14 in wide
+    _, md = run(capsys, "list", "--dir", shown, "--all", "--format", "markdown")
+    rows = md.splitlines()
+    assert rows[0] == "| id | marks | P | created | size | title |" and len(rows) == 5
+    assert any(r.startswith("| T-1 | `*` | P1 |") for r in rows) and r"waits \| on T-1" in md
+    assert any(r.startswith("| T-2 | `b` |") for r in rows) and any(r.startswith("| T-3 | `x` |") for r in rows)
+    cards = json.loads(run(capsys, "list", "--dir", shown, "--all", "--format", "json")[1])
+    t2 = next(c for c in cards if c["id"] == "T-2")
+    assert t2["depends"] == ["T-1"] and t2["blocked_by"] == ["T-1"] and t2["size"] == "S" and "## Description" in t2["body"]
+    nxt = json.loads(run(capsys, "next", "--dir", shown, "--format", "json")[1])
+    assert [c["id"] for c in nxt["next"]] == ["T-1"] and nxt["handoff"] is None
+    assert [n["id"] for n in nxt["annotations"]] == []                       # N-1 names T-1, shown with it
+    picked = json.loads(run(capsys, "pick", "--dir", shown, "-n", "2", "--format", "json")[1])
+    assert [c["id"] for c in picked] == ["T-1"]                              # T-2 is blocked, T-3 done
+    shown_md = run(capsys, "show", "T-1", "N-1", "--dir", shown, "--format", "markdown")[1]
+    assert shown_md.startswith("### T-1: urgent") and "#### Description" in shown_md and "### N-1: Start here" in shown_md
+    assert "#### Why" in shown_md                                             # its own headings nested under it
+    notes = json.loads(run(capsys, "notes", "--dir", shown, "--format", "json")[1])
+    assert notes[0]["id"] == "N-1" and notes[0]["pinned"] is True and notes[0]["cards"] == ["T-1"]
+    monkeypatch.setenv("AGENDA_FORMAT", "markdown")
+    assert run(capsys, "notes", "--dir", shown)[1].startswith("| id | pinned |")
+
+
+def test_done_warns_when_it_closes_the_last_next_card(backlog, capsys):
+    d = backlog
+    run(capsys, "new", "--dir", d, "T", "marked", "--next")
+    run(capsys, "new", "--dir", d, "T", "also marked", "--next")
+    run(capsys, "new", "--dir", d, "T", "unmarked")
+    assert "warning" not in run(capsys, "done", "--dir", d, "T-1")[1]          # T-2 is still marked
+    assert "warning" not in run(capsys, "done", "--dir", d, "T-3")[1]          # T-3 was not marked
+    out = run(capsys, "done", "--dir", d, "T-2")[1]
+    assert "T-2 was the last card marked next" in out and "--next" in out
+
+
+class KeyHost(T.Host):
+    """A host whose projects are the folders of one root, each named by a key; it has documents of its own."""
+    keys = {"src": "source", "dst": "dest", "art": "art"}
+    brief_skip = ("<!-- host:",)
+    docs_cmd = re.compile(r"host docs [a-z]+(?: \d+)?")
+    read_hint = "Read the sections named: `host docs TOPIC` lists them."
+    skip_dirs = T.Host.skip_dirs | {"scratch"}
+
+    def __init__(self, root):
+        self.root = root
+
+    def owner(self, root):
+        for key, name in self.keys.items():
+            if os.path.normcase(os.path.abspath(root)) == os.path.normcase(os.path.join(self.root, name, "todo")):
+                return key, os.path.join(self.root, name)
+
+    def move_target(self, to):
+        if to in self.keys:
+            print(f"move: --to {to}: a project's backlog", file=sys.stderr)
+            return os.path.join(self.root, self.keys[to], "todo")
+
+    def show_cmd(self, key, root, ident):
+        return f"host --key {key} show {ident}" if key else super().show_cmd(key, root, ident)
+
+    def doc_ref(self, name, section):
+        if name == "CONFIG.md":
+            return "host docs config" + (f" {section}" if section else "")
+
+
+def _project(folder, kinds=("T=engineering",)):
+    d = os.path.join(folder, "todo")
+    assert T.main(["init", "--dir", d, *[x for k in kinds for x in ("--kind", k)]]) == 0
+    return d
+
+
+@pytest.fixture
+def two(tmp_path, monkeypatch, capsys):
+    """Projects src and dst of a KeyHost. src: T-1 done; T-2 (depends T-1, relates T-3); T-3 (its text names T-2, T-1, N-1 and dst's
+    own dst:T-1); T-4 relates T-3 and stays; N-1 over T-2 T-3 (pinned), N-2 over T-3 T-4, a handoff over T-3.
+    dst: T-1 and T-2 of its own, and N-1."""
+    root = tmp_path / "projects"
+    monkeypatch.setattr(T, "HOST", KeyHost(str(root)))
+    s, d = _project(str(root / "source")), _project(str(root / "dest"))
+    for argv in (["new", "T", "base"], ["done", "T-1"],
+                 ["new", "T", "use it", "--depends", "T-1", "--next"],
+                 ["new", "T", "the main one", "--description", "After T-2; T-1 is done; see N-1 and dst:T-1. UTF-8."],
+                 ["new", "T", "stays", "--relates", "T-3"],
+                 ["edit", "T-2", "--add", "relates=T-3"],
+                 ["annotate", "T-2", "T-3", "--title", "How they fit", "--note", "T-2 before T-3.", "--pin"],
+                 ["annotate", "T-3", "T-4", "--title", "Mixed", "--note", "T-4 waits on T-3."],
+                 ["handoff", "T-3", "--note", HANDOFF, "--force"]):
+        assert T.main(argv[:1] + ["--dir", s] + argv[1:]) == 0, argv
+    for argv in (["new", "T", "theirs"], ["new", "T", "theirs too"], ["annotate", "--title", "Their note"]):
+        assert T.main(argv[:1] + ["--dir", d] + argv[1:]) == 0, argv
+    capsys.readouterr()
+    return s, d
+
+
+def test_move_carries_cards_links_and_annotations(two, capsys):
+    s, d = two
+    rc, out = run(capsys, "move", "--dir", s, "T-3", "T-2", "--to", "dst", "--date", "2026-10-22", "--renumber")
+    assert rc == 0, out
+    assert "T-2     -> T-3" in out and "T-3     -> T-4" in out                 # id order, next free ids in dst
+    assert "N-1     -> N-2" in out and "N-2     -> N-3" in out and "handoffs stay where they were written: N-3" in out
+    S, D = T.Backlog(s), T.Backlog(d)
+    assert S.check() == [] and D.check() == []
+    use, main = D.cards["T-3"], D.cards["T-4"]
+    assert use.depends == [] and use.relates == ["T-4"] and use.next              # T-1 stayed: the link became a note
+    assert "Moved from src:T-2 on 2026-10-22" in use.section("Notes") and "depends src:T-1" in use.section("Notes")
+    assert "After T-3; src:T-1 is done; see N-2 and T-1. UTF-8." in main.section("Description")   # ids rewritten
+    assert D.cards["T-1"].title == "theirs"
+    for old, new in (("T-2", "T-3"), ("T-3", "T-4")):
+        stub = S.cards[old]
+        assert stub.status == "moved" and stub.done == "2026-10-22" and not stub.next
+        assert f"dst:{new}" in stub.body and f"host --key dst show {new}" in stub.body
+    stays = S.cards["T-4"]
+    assert stays.relates == [] and "relates dst:T-4 (was T-3)" in stays.section("Notes")
+    n2, n3 = D.notes["N-2"], D.notes["N-3"]
+    assert n2.cards == ["T-3", "T-4"] and n2.pinned and n2.body.startswith("T-3 before T-4.")
+    assert n3.cards == ["T-4"] and "names cards that stayed there: src:T-4" in n3.body
+    assert not S.notes["N-1"].pinned and "Copied to dst:N-2" in S.notes["N-1"].body   # kept there, as history
+    assert S.notes["N-2"].cards == ["T-3", "T-4"] and S.notes["N-3"].pinned          # mixed and handoff stay
+    assert set(D.notes) == {"N-1", "N-2", "N-3"}
+    _, listed = run(capsys, "list", "--dir", s, "--all")
+    assert "T-3    >  P3" in listed and "> moved" in listed
+    assert "> moved" not in run(capsys, "list", "--dir", s)[1]                      # the legend only when shown
+    assert "warning: no card in src is marked next" in out                           # T-2 was src's only next card
+    assert T.main(["move", "--dir", s, "T-3", "--to", "dst"]) == 2                   # already moved
+    assert "already moved" in capsys.readouterr().err
+
+
+def test_move_keeps_ids_that_are_free(two, capsys):
+    """By default a card keeps its id where nobody has it (old references in commits and docs stay true); only a
+    clash gets a new one, numbered above every id taken or kept."""
+    s, d = two
+    rc, out = run(capsys, "move", "--dir", s, "T-2", "T-3", "--to", "dst")
+    assert rc == 0 and "T-2     -> T-4" in out and "T-3     -> T-3" in out     # dst has T-1, T-2
+    assert "N-1     -> N-3" in out and "N-2     -> N-2" in out                  # dst has N-1
+    D = T.Backlog(d)
+    assert D.cards["T-4"].relates == ["T-3"] and D.cards["T-3"].title == "the main one"
+    assert "After T-4;" in D.cards["T-3"].section("Description") and D.check() == [] and T.Backlog(s).check() == []
+
+
+def test_move_checks_everything_first(two, tmp_path, capsys):
+    s, d = two
+    before = {p: open(os.path.join(s, p), encoding="utf-8").read() for p in os.listdir(s) if p.endswith(".md")}
+    rc, out = run(capsys, "move", "--dir", s, "T-3", "--to", "dst", "--dry-run")
+    assert rc == 0 and "dry run: nothing written" in out and sorted(T.Backlog(d).cards) == ["T-1", "T-2"]
+    for argv, says in ((["T-3", "--to", "src"], "is the backlog the cards are in"),
+                       (["N-1", "--to", "dst"], "annotations move with the cards"),
+                       (["T-9", "--to", "dst"], "no card T-9"),
+                       (["T-3", "--to", "nosuch"], "--to nosuch: no backlog there (no todo.toml)")):
+        assert T.main(["move", "--dir", s, *argv]) == 2, argv
+        assert says in capsys.readouterr().err, argv
+    other = _project(str(tmp_path / "projects" / "art"), kinds=("A=art",))
+    assert T.main(["move", "--dir", s, "T-3", "--to", "art"]) == 2
+    err = capsys.readouterr().err
+    assert f'agenda init --dir "{other}" --kind T="engineering"' in err              # how to add the kind
+    assert T.Backlog(other).cards == {}
+    after = {p: open(os.path.join(s, p), encoding="utf-8").read() for p in os.listdir(s) if p.endswith(".md")}
+    assert after == before                                                           # nothing written on any problem
+
+
+def test_move_by_path_and_without_keys(two, tmp_path, monkeypatch, capsys):
+    s, d = two
+    plain = str(tmp_path / "elsewhere" / "todo")                     # a backlog no key names: refs give its folder
+    assert T.main(["init", "--dir", plain, "--kind", "T=engineering"]) == 0
+    assert T.main(["move", "--dir", s, "T-2", "--to", plain]) == 0
+    assert f"T-2 in {os.path.abspath(plain)}" in T.Backlog(s).cards["T-2"].body
+    assert f'agenda show T-2 --dir "{os.path.abspath(plain)}"' in T.Backlog(s).cards["T-2"].body
+    assert "src:T-2" in T.Backlog(plain).cards["T-2"].section("Notes")
+    monkeypatch.setattr(T, "HOST", T.Host())                         # standalone: no keys at all, only folders
+    assert T.main(["move", "--dir", s, "T-4", "--to", "dst"]) == 2
+    assert "--to dst: no backlog there" in capsys.readouterr().err
+    assert T.main(["move", "--dir", s, "T-4", "--to", d]) == 0
+    assert f"T-4 in {os.path.abspath(s)}" in T.Backlog(d).cards["T-4"].section("Notes")
+    assert T.Backlog(s).check() == [] and T.Backlog(plain).check() == [] and T.Backlog(d).check() == []
+
+
+BRIEF = """<!-- host:note Managed in part by the host. -->
+# Src: brief for agents
+
+Hand this file to every agent you start.
+
+<!-- host:begin brief -->
+## Paths
+
+- The project: here.
+
+## Your final report
+
+- the files you changed.
+<!-- host:end brief -->
+
+## This project
+
+Call x_api, never re-implement it.
+"""
+
+
+def test_brief_is_the_prompt_for_an_agent(two, capsys):
+    """The write set, what to read (the host's documents as it names them, the project's documents found by name,
+    the card's files, each once), the card with its headings nested and without the handoff, then the agent brief."""
+    s, d = two
+    mod = os.path.dirname(s)
+    os.makedirs(os.path.join(mod, "tools", "design"))
+    with open(os.path.join(mod, "tools", "AGENT_BRIEF.md"), "w", encoding="utf-8") as f:
+        f.write(BRIEF)
+    open(os.path.join(mod, "tools", "design", "PLAN.md"), "w").close()
+    assert T.main(["edit", "--dir", s, "T-3", "--section", "Description",
+                   "Build it per PLAN.md 4.2, CONFIG.md 9 and NOWHERE.md; see `tools/design/` too.",
+                   "--add", "files=tools/design/PLAN.md"]) == 0
+    capsys.readouterr()
+    rc, out = run(capsys, "brief", "--dir", s, "T-3", "--writes", "events/x_a/", "common/x.txt", "--read",
+                  "host docs kb 3")
+    assert rc == 0
+    assert out.startswith("# Task: T-3 the main one") and "one card of src's backlog" in out
+    assert "- `events/x_a/`\n- `common/x.txt`" in out
+    read = out.split("## Read first")[1].split("## The card")[0]
+    assert read.index("`host docs kb 3`") < read.index("`tools/design/PLAN.md` section 4.2")
+    assert "`host docs config 9`" in read and "`tools/design/`" in read and "`host docs TOPIC` lists them" in read
+    assert "`NOWHERE.md` (the card names it; not found under" in read
+    assert read.count("PLAN.md") == 1                                     # the card's files: already listed
+    card = out.split("## The card")[1].split("## The agent brief")[0]
+    assert "### Description" in card and "\n## " not in card               # nested under the prompt's heading
+    assert "How they fit" in card and "built the parser" not in card      # annotations yes, the handoff no
+    brief = out.split("## The agent brief (tools/AGENT_BRIEF.md)")[1]
+    assert brief.lstrip().startswith("### Paths") and "### This project" in brief and "Call x_api" in brief
+    assert "Hand this file" not in brief and "host:" not in brief         # the coordinator's opening, the markers
+    assert T.main(["brief", "--dir", d, "T-1"]) == 0                      # no brief there, no --writes
+    out = capsys.readouterr()
+    assert "No agent brief was found" in out.out and "None given yet" in out.out and "nothing recorded" in out.err
+
+
+def test_brief_warns_when_write_sets_overlap(two, capsys):
+    s, _ = two
+    def brief(card, *writes):
+        T.main(["brief", "--dir", s, card, "--writes", *writes])
+        return capsys.readouterr().err
+    assert "warning" not in brief("T-3", "events/x_a/")
+    err = brief("T-4", "events/x_a/one.txt", "common/x.txt")
+    assert "events/x_a/one.txt overlaps events/x_a/, in the write set briefed for T-3" in err
+    assert "warning" not in brief("T-4", "common/x.txt")                 # T-4 briefed again: replaced, disjoint
+    assert "warning" not in brief("T-3", "events/x_a/")                  # its own earlier brief does not count
+    T.main(["done", "--dir", s, "T-3"])
+    assert "warning" not in brief("T-2", "events/x_a/*.txt")             # T-3 is closed: its agent is done
+    assert "warning" in brief("T-4", "events/x_a/two.txt")               # a glob overlaps too
+    assert T.paths_overlap("a/b", "a/b/") and not T.paths_overlap("a/bc", "a/b")
+
+
+def test_show_points_to_a_handoff_instead_of_repeating_it(backlog, capsys):
+    # a handoff names every card of its session; shown in full under each card it repeated per card
+    d = backlog
+    run(capsys, "new", "--dir", d, "T", "one")
+    run(capsys, "new", "--dir", d, "T", "two")
+    run(capsys, "annotate", "--dir", d, "T-1", "--title", "How they meet", "--note", "T-1 feeds T-2.")
+    run(capsys, "handoff", "--dir", d, "--note", HANDOFF, "--next", "T-1", "T-2")
+    rc, out = run(capsys, "show", "--dir", d, "T-1", "T-2")
+    assert rc == 0 and "built the parser" not in out                        # the handoff's text: not repeated
+    assert out.count("handoff: N-2") == 2 and "`agenda show N-2` prints it" in out
+    assert "T-1 feeds T-2." in out                                          # other annotations still in full
+    rc, out = run(capsys, "show", "--dir", d, "N-2")
+    assert "built the parser" in out                                        # the pointer's command prints it

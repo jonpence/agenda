@@ -1,0 +1,34 @@
+# agenda: `python -m pip install -e <this folder>` to work on it, or from git (README 1). The name `agenda` on PyPI is
+# someone else's package: install this one by path or git URL, never by name.
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agenda"
+dynamic = ["version"]
+description = "Task cards for a repository: one Markdown file per card, picked, linked and annotated for agents"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["ruff", "pytest"]
+
+[project.scripts]
+agenda = "agenda.cli:run"
+
+[tool.setuptools]
+packages = ["agenda"]
+
+[tool.setuptools.dynamic]
+version = {attr = "agenda.__version__"}
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+lint.select = ["E", "F", "W", "B"]
+lint.ignore = ["E501", "E701", "E702", "E741", "B905"]

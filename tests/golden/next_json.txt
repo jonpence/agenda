@@ -1,0 +1,37 @@
+{
+  "handoff": {
+    "id": "N-2",
+    "title": "Handoff 2026-01-06",
+    "created": "2026-01-06",
+    "author": "a test",
+    "cards": [
+      "T-1"
+    ],
+    "pinned": true,
+    "handoff": true,
+    "path": "<backlog>/notes\\N-2.md",
+    "body": "## Done this session\n- T-3\n\n## State\n- tests pass\n\n## Next\n- T-1"
+  },
+  "next": [
+    {
+      "id": "T-1",
+      "title": "Parse the `myproject.toml` key and much more and much more and much more and much more and much more and much more and much more and much more ",
+      "kind": "T",
+      "priority": 1,
+      "status": "open",
+      "created": "2026-01-02",
+      "done": "",
+      "next": true,
+      "size": "S",
+      "depends": [],
+      "relates": [],
+      "files": [
+        "myproject/todo.py"
+      ],
+      "blocked_by": [],
+      "path": "<backlog>/T-1.md",
+      "body": "## Description\n\nWhat: read the key on 2026-01-02.\n\n```\nkey = \"x\"\n```\n\nThen **check** it.\n\n## Acceptance criteria\n\n- the key is read\n- a bad key is an error\n\n## Notes"
+    }
+  ],
+  "annotations": []
+}

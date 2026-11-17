@@ -1,0 +1,6 @@
+id        P   created     size  title        (* next, b blocked, x done, - dropped)
+T-1    *  P1  2026-01-02  S     Parse the `myproject.toml` key and much more and much more and much more and much more and much more and much more and much more and much more 
+U-1       P2  2026-01-01        Decide the default
+T-2     b P3  2026-01-03        Use the key | everywhere
+
+3 card(s); 3 open of 4 in <backlog>

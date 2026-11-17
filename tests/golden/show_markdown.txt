@@ -1,0 +1,35 @@
+### T-2: Use the key | everywhere
+
+kind T (engineering) · priority 3 (normal) · open · created 2026-01-03
+- depends on: T-1
+- relates to: U-1
+
+#### Description
+
+Builds on T-1.
+
+#### Acceptance criteria
+
+(to write: when is it done)
+
+#### Notes
+
+#### Related cards
+
+| id | marks | P | created | size | title | |
+|---|---|---|---|---|---|---|
+| T-1 | `*` | P1 | 2026-01-02 | S | Parse the `myproject.toml` key and much more and much more and much more and much more and much more and much more and much more and much more  | it depends on |
+| U-1 |  | P2 | 2026-01-01 |  | Decide the default | relates |
+
+### N-2: Handoff 2026-01-06 (pinned)
+
+2026-01-06, by a test; cards: T-1
+
+#### Done this session
+- T-3
+
+#### State
+- tests pass
+
+#### Next
+- T-1

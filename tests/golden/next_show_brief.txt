@@ -1,0 +1,39 @@
+HANDOFF from the last session (`agenda handoff` writes the next one)
+============================================================
+N-2  2026-01-06  Handoff 2026-01-06  [pinned]  by a test
+cards: T-1
+
+## Done this session
+- T-3
+
+## State
+- tests pass
+
+## Next
+- T-1
+
+============================================================
+NEXT:
+T-1  Parse the `myproject.toml` key and much more and much more and much more and much more and much more and much more and much more and much more 
+kind T (engineering) · priority 1 (now) · open · size S · created 2026-01-02 · NEXT
+files: myproject/todo.py
+file: <backlog>/T-1.md
+
+What: read the key on 2026-01-02.
+
+Acceptance criteria:
+- the key is read
+- a bad key is an error
+
+related cards:
+  T-2     b P3  2026-01-03        Use the key | everywhere   (depends on it)
+
+----------------------------------------
+annotation:
+N-1  2026-01-05  Do T-1 first  by a test
+cards: T-1, T-2
+
+## Why
+
+T-2 reads its key.
+

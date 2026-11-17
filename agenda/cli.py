@@ -1,0 +1,2202 @@
+"""agenda: task cards for a repository, one Markdown file per card, sorted, picked, linked and annotated.
+
+The backlog is a folder (todo/): todo.toml (its name, kinds, priorities), one `<ID>.md` per card, and notes/ with the
+annotations (`N-<n>.md`). `agenda -h` lists the commands (DESCRIPTION below); docs/TASKS.md is the manual.
+
+Standard library only. A program that embeds this one (a harness with its own way of naming backlogs) subclasses Host
+and calls set_host(); everything that is the host's (how a backlog is found beyond the folder walk, the keys `move
+--to` takes, the names of environment variables, the agent brief) goes through HOST.
+"""
+import argparse
+import datetime
+import fnmatch
+import glob
+import json
+import os
+import re
+import subprocess
+import sys
+import textwrap
+import tomllib
+
+FENCE = "+++"
+SETTINGS = "todo.toml"
+CARD_FIELDS = ["id", "title", "kind", "priority", "status", "created", "done", "next", "size", "depends", "relates",
+               "files"]
+NOTE_FIELDS = ["id", "title", "created", "author", "cards", "pinned", "handoff"]
+STATUSES = ("open", "done", "dropped", "moved")    # moved: a stub naming where `todo move` put the card
+SECTIONS = ("Description", "Acceptance criteria", "Notes")
+DEFAULT_PRIORITIES = {1: "now", 2: "soon", 3: "normal", 4: "later", 5: "someday"}
+ID_RE = re.compile(r"^([A-Z][A-Za-z]*)-(\d+)$")
+NOTE_RE = re.compile(r"^N-(\d+)$")
+DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
+WIDTH = 118
+MANY_NEXT = 5      # more cards marked next than this, and `todo next` says to unmark some
+
+
+class TodoError(Exception):
+    """A usage or setup problem: exit 2 with the message."""
+
+
+DESCRIPTION = """\
+Task cards for a repository: one Markdown file per card, sorted, picked, linked and annotated.
+
+    {n} pick                 the card to do now: highest priority, oldest first, not blocked, a kind an agent may do
+    {n} next                 start a session: the last handoff, then the cards marked "do this next", by priority
+    {n} show ID              a card (or annotation), its related cards and the annotations that name it
+    {n} list [filters]       one line per card (default: the open ones), by priority, then oldest first
+    {n} new KIND TITLE       a new card with the next free id of that kind (--from-file: many, linked by keys)
+    {n} done ID [--note]     close a card, saying how it was verified
+    {n} edit ID [...]        change fields, append a note, replace a section, or open the file in $EDITOR
+    {n} annotate ID... --title T [--note TEXT]   a note over several cards (how they interact, where to start)
+    {n} handoff --note TEXT  end a session: a pinned, annotated handoff for the next agent (replaces the last one)
+    {n} move ID... --to {to}  carry cards to another backlog: new ids there, links rewritten, stubs left behind
+    {n} brief ID --writes P  a card as an agent's prompt: write set, what to read, the agent brief (overlaps warned)
+    {n} notes [ID]           the annotations, pinned first
+    {n} check                every card well formed, ids unique, links resolve (exit 1 if not)
+    {n} init                 make a backlog: a folder with todo.toml
+    {n} import FILE          convert a Markdown backlog (`### ID Title` cards) into cards
+
+The backlog is a folder: todo.toml (its name, kinds, priorities), one `<ID>.md` per card, and notes/ with the
+annotations (`N-<n>.md`). A card is Markdown with TOML front matter between `+++` lines (id, title, kind, priority,
+status, created, done, next, size, depends, relates, files) and the sections Description, Acceptance criteria and
+Notes, so it reads in a text editor and diffs in git. No database. Priority 1 is the most urgent.
+
+Reading it: pick, next, show, list and notes take --color auto|always|never (auto: colour only on a terminal, NO_COLOR
+unset) and --format table|wide|markdown|json; ${color} and ${format} set the defaults.
+
+{which} Details: {doc}.
+"""
+
+
+class Host:
+    """What the program this module runs inside supplies: its names, and how it finds a backlog beyond --dir, the
+    environment and the walk up to todo/todo.toml. These defaults are the standalone `agenda` command; a host
+    subclasses it, overrides what differs, and calls set_host(). Nothing here is needed to read a backlog."""
+    prog = "agenda"                       # the command as typed, for hints that must run as printed (`agenda init`)
+    name = "agenda"                       # what a hint puts before a subcommand (`agenda show ID`)
+    doc = "TASKS.md"                      # how messages name the manual (agenda's README says where it is)
+    env_backlog = ("AGENDA_BACKLOG",)     # environment variables, the first that is set wins: the backlog folder,
+    env_color = ("AGENDA_COLOR",)         # the default --color,
+    env_format = ("AGENDA_FORMAT",)       # the default --format
+    home_name = "AGENDA_HOME"             # how help names state_dir()
+    errors = ()                           # the host's exception types that are usage or setup errors (exit 2)
+    which = ("Which backlog: --dir PATH; else $AGENDA_BACKLOG; else, walking up from the current folder, the first "
+             "folder\nholding a todo/todo.toml.")
+    epilog = ("which backlog: --dir PATH, else $AGENDA_BACKLOG, else walking up from the current folder: the first "
+              "todo/todo.toml.\nexit codes: 0 done; 1 `check` found problems; 2 a usage error, or no backlog.")
+    find_hint = ""                        # in "no backlog found: give --dir, <here>or make one": other ways to name one
+    to_metavar = "PATH"                   # move --to
+    to_help = "where: a backlog folder (the one holding todo.toml)"
+    brief_file = "tools/AGENT_BRIEF.md"   # the agent brief `brief` appends, relative to the backlog's owner folder
+    brief_skip = ()                       # lines of the agent brief starting with one of these are left out
+    read_hint = "Read the sections named, not whole files."
+    docs_cmd = None                       # a compiled regex: a command in a card's text that prints a document
+    skip_dirs = frozenset({".git", "__pycache__", "node_modules", ".venv"})
+
+    def named_backlog(self):
+        """The backlog the host's own options name (tried after --dir and the environment), or None."""
+        return None
+
+    def backlog_in(self, folder):
+        """The backlog a folder's own configuration names, asked of each folder on the walk up, or None."""
+        return None
+
+    def owner(self, root):
+        """(key, folder) of what the backlog at `root` belongs to, or None: no key, the folder above it."""
+        return None
+
+    def move_target(self, to):
+        """The backlog folder `move --to TO` names when TO is not itself a backlog folder, or None (the host may
+        raise TodoError with a better message)."""
+        return None
+
+    def show_cmd(self, key, root, ident):
+        """The command that shows card `ident` of the backlog `key` (or, without a key, the one at `root`)."""
+        return f'{self.prog} show {ident} --dir "{root}"'
+
+    def init_kind_cmd(self, key, root, kind, name):
+        """The command that adds a kind to that backlog."""
+        return f'{self.prog} init --dir "{root}" --kind {kind}="{name}"'
+
+    def state_dir(self):
+        """The folder for what belongs to this machine and to no repository (briefs.json)."""
+        env = os.environ.get("AGENDA_HOME")
+        if env:
+            return os.path.abspath(env)
+        base = os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), ".local", "share")
+        return os.path.join(base, "agenda")
+
+    def doc_ref(self, name, section):
+        """How to read the document `name` (as a card's text names it, `GUIDE.md`) when it is one of the host's own:
+        a command or a path, or None to look for the file under the owner's folder."""
+        return None
+
+    def skip_dir(self, name):
+        """Whether a folder is left out when a document is looked up by name."""
+        return name in self.skip_dirs
+
+
+HOST = Host()
+
+
+def set_host(host):
+    """Run as part of `host` (a Host) from now on."""
+    global HOST
+    HOST = host
+
+
+def _env(names):
+    """(name, value) of the first of these environment variables that is set and not empty, else ("", "")."""
+    for n in names:
+        if os.environ.get(n):
+            return n, os.environ[n]
+    return "", ""
+
+
+def today():
+    return datetime.date.today().isoformat()
+
+
+# --- files ----------------------------------------------------------------------------------------------------------
+
+def _val(v):
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, int):
+        return str(v)
+    if isinstance(v, (list, tuple)):
+        return "[" + ", ".join(_val(x) for x in v) + "]"
+    return json.dumps(str(v).replace("\n", " "), ensure_ascii=False)
+
+
+def split_sections(body):
+    """[(heading or "", text)] in order; "" is any text before the first `## ` heading."""
+    out, name, buf, fence = [], "", [], False
+    for ln in body.split("\n"):
+        if ln.lstrip().startswith("```"):
+            fence = not fence
+        m = None if fence else re.match(r"^## (.+?)\s*$", ln)
+        if m:
+            out.append((name, "\n".join(buf).strip("\n")))
+            name, buf = m.group(1), []
+        else:
+            buf.append(ln)
+    out.append((name, "\n".join(buf).strip("\n")))
+    return [(n, t) for n, t in out if n or t]
+
+
+def join_sections(pairs):
+    return "\n\n".join((f"## {n}\n\n{t}" if t else f"## {n}") if n else t for n, t in pairs).strip("\n")
+
+
+class Item:
+    """A card or an annotation: front matter (meta) and a Markdown body."""
+
+    def __init__(self, path, meta, body=""):
+        self.path, self.meta, self.body = path, dict(meta), body
+
+    @classmethod
+    def load(cls, path):
+        with open(path, encoding="utf-8-sig") as f:
+            text = f.read().replace("\r\n", "\n")
+        if not text.startswith(FENCE + "\n"):
+            raise TodoError(f"{path}: no front matter (the file must start with a {FENCE} line)")
+        end = text.find("\n" + FENCE + "\n", len(FENCE))
+        if end < 0:
+            end = text.find("\n" + FENCE, len(FENCE))
+            if end < 0 or text[end + len(FENCE) + 1:].strip():
+                raise TodoError(f"{path}: the front matter has no closing {FENCE} line")
+        try:
+            meta = tomllib.loads(text[len(FENCE) + 1:end])
+        except tomllib.TOMLDecodeError as e:
+            raise TodoError(f"{path}: front matter: {e}") from None
+        return cls(path, meta, text[end + len(FENCE) + 2:].strip("\n"))
+
+    def save(self, order):
+        keys = [k for k in order if k in self.meta and self.meta[k] not in (None, "")]
+        keys += sorted(k for k in self.meta if k not in order)
+        text = FENCE + "\n" + "".join(f"{k} = {_val(self.meta[k])}\n" for k in keys) + FENCE + "\n"
+        if self.body.strip():
+            text += "\n" + self.body.strip("\n") + "\n"
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        with open(self.path, "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+
+    def __getattr__(self, k):
+        meta = self.__dict__.get("meta")
+        if meta is None:
+            raise AttributeError(k)
+        defaults = {"title": "", "kind": "", "priority": 3, "status": "open", "created": "", "done": "",
+                    "next": False, "size": "", "depends": [], "relates": [], "files": [], "author": "", "cards": [],
+                    "pinned": False, "handoff": False}
+        if k == "id":
+            return meta.get("id", os.path.splitext(os.path.basename(self.path))[0])
+        if k in defaults:
+            v = meta.get(k, defaults[k])
+            return str(v) if k in ("created", "done") and v else v
+        raise AttributeError(k)
+
+    @property
+    def open(self):
+        return self.status == "open"
+
+    def section(self, name):
+        return dict(split_sections(self.body)).get(name, "")
+
+    def set_section(self, name, text):
+        pairs = split_sections(self.body)
+        if any(n == name for n, _ in pairs):
+            pairs = [(n, text if n == name else t) for n, t in pairs]
+        else:
+            pairs.append((name, text))
+        self.body = join_sections(pairs)
+
+    def add_note(self, text):
+        old = self.section("Notes")
+        self.set_section("Notes", (old + "\n\n" if old else "") + text)
+
+
+# --- the backlog ----------------------------------------------------------------------------------------------------
+
+class Backlog:
+    def __init__(self, root):
+        self.root = os.path.abspath(root)
+        path = os.path.join(self.root, SETTINGS)
+        try:
+            with open(path, "rb") as f:
+                s = tomllib.load(f)
+        except FileNotFoundError:
+            raise TodoError(f"no backlog at {self.root} (no {SETTINGS}): `{HOST.prog} init` makes one") from None
+        except tomllib.TOMLDecodeError as e:
+            raise TodoError(f"{path}: {e}") from None
+        self.name = s.get("name", "")
+        self.kinds = {k: (v if isinstance(v, dict) else {"name": str(v)}) for k, v in s.get("kinds", {}).items()}
+        self.priorities = {int(k): v for k, v in s.get("priorities", {}).items()} or dict(DEFAULT_PRIORITIES)
+        self.default_priority = int(s.get("default_priority", 3))
+        self.key = ""          # the key naming it, when a command needs one (move: backlog_key)
+        self.cards, self.notes, self.problems = {}, {}, []
+        for p in sorted(glob.glob(os.path.join(self.root, "*.md"))):
+            if not ID_RE.match(os.path.splitext(os.path.basename(p))[0]):
+                continue          # a README.md or the like beside the cards
+            try:
+                it = Item.load(p)
+            except TodoError as e:
+                self.problems.append(str(e))
+                continue
+            self.cards[it.id] = it
+        for p in sorted(glob.glob(os.path.join(self.root, "notes", "N-*.md"))):
+            try:
+                it = Item.load(p)
+            except TodoError as e:
+                self.problems.append(str(e))
+                continue
+            self.notes[it.id] = it
+
+    # --- settings -------------------------------------------------------------------------------------------------
+    def save_settings(self):
+        lines = [f"# The backlog's settings ({HOST.prog}; {HOST.doc}). Cards are the <ID>.md files beside it.",
+                 f"name = {_val(self.name)}", f"default_priority = {self.default_priority}", "",
+                 f"[priorities]               # 1 is the most urgent; `{HOST.name} pick` takes the lowest number first"]
+        lines += [f'{k} = {_val(v)}' for k, v in sorted(self.priorities.items())]
+        lines += ["", f"[kinds]                    # the id prefixes; agent = false: `{HOST.name} pick` never offers them"]
+        for k, v in self.kinds.items():
+            fields = ", ".join(f"{kk} = {_val(vv)}" for kk, vv in v.items())
+            lines.append(f"{k} = {{ {fields} }}")
+        with open(os.path.join(self.root, SETTINGS), "w", encoding="utf-8", newline="\n") as f:
+            f.write("\n".join(lines) + "\n")
+
+    # --- lookups --------------------------------------------------------------------------------------------------
+    def get(self, ident):
+        it = self.cards.get(ident) or self.notes.get(ident)
+        if it is None:
+            raise TodoError(f"no card or annotation {ident!r} in {self.root} (`{HOST.name} list --all` lists them)")
+        return it
+
+    def blocked(self, c):
+        return [d for d in c.depends if d in self.cards and self.cards[d].open]
+
+    def related(self, c):
+        """[(card, how)] for every card linked to `c`, either way."""
+        out = {}
+        for d in c.depends:
+            out.setdefault(d, "it depends on")
+        for r in c.relates:
+            out.setdefault(r, "relates")
+        for other in self.cards.values():
+            if c.id in other.depends:
+                out.setdefault(other.id, "depends on it")
+            elif c.id in other.relates:
+                out.setdefault(other.id, "relates")
+        return [(self.cards[i], how) for i, how in out.items() if i in self.cards and i != c.id]
+
+    def notes_for(self, ident):
+        return [n for n in self.notes.values() if ident in n.cards]
+
+    def agent_kind(self, kind):
+        return self.kinds.get(kind, {}).get("agent", True)
+
+    @staticmethod
+    def sort_key(c):
+        m = ID_RE.match(c.id)
+        return (int(c.priority), c.created or "9999", m.group(1) if m else c.id, int(m.group(2)) if m else 0)
+
+    def next_id(self, kind):
+        nums = [int(ID_RE.match(i).group(2)) for i in self.cards if ID_RE.match(i) and ID_RE.match(i).group(1) == kind]
+        return f"{kind}-{max(nums, default=0) + 1}"
+
+    def next_note_id(self):
+        nums = [int(NOTE_RE.match(i).group(1)) for i in self.notes if NOTE_RE.match(i)]
+        return f"N-{max(nums, default=0) + 1}"
+
+    def card_path(self, ident):
+        return os.path.join(self.root, f"{ident}.md")
+
+    def note_path(self, ident):
+        return os.path.join(self.root, "notes", f"{ident}.md")
+
+    # --- validation -----------------------------------------------------------------------------------------------
+    def check(self):
+        out = list(self.problems)
+        for i, c in self.cards.items():
+            where = os.path.relpath(c.path, self.root)
+            if c.meta.get("id") != os.path.splitext(os.path.basename(c.path))[0]:
+                out.append(f"{where}: id {c.meta.get('id')!r} does not match the file name")
+            m = ID_RE.match(i)
+            if not c.title:
+                out.append(f"{where}: no title")
+            if not m or c.kind != m.group(1):
+                out.append(f"{where}: kind {c.kind!r} does not match the id")
+            if c.kind not in self.kinds:
+                out.append(f"{where}: kind {c.kind!r} is not in {SETTINGS} [kinds]")
+            if not isinstance(c.priority, int) or c.priority not in self.priorities:
+                out.append(f"{where}: priority {c.priority!r} is not one of {sorted(self.priorities)}")
+            if c.status not in STATUSES:
+                out.append(f"{where}: status {c.status!r} is not one of {', '.join(STATUSES)}")
+            for k in ("created", "done"):
+                if c.meta.get(k) and not DATE_RE.fullmatch(str(c.meta[k])):
+                    out.append(f"{where}: {k} {c.meta[k]!r} is not YYYY-MM-DD")
+            if not c.created:
+                out.append(f"{where}: no created date")
+            if c.status != "open" and not c.done:
+                out.append(f"{where}: {c.status} but no done date")
+            for k in ("depends", "relates"):
+                for r in getattr(c, k):
+                    if r not in self.cards:
+                        out.append(f"{where}: {k} names {r}, which is not a card")
+            for k in c.meta:
+                if k not in CARD_FIELDS:
+                    out.append(f"{where}: unknown field {k!r} (fields: {', '.join(CARD_FIELDS)})")
+        for n in self.notes.values():
+            where = os.path.relpath(n.path, self.root)
+            if not n.title:
+                out.append(f"{where}: no title")
+            for r in n.cards:
+                if r not in self.cards:
+                    out.append(f"{where}: names {r}, which is not a card")
+            for k in n.meta:
+                if k not in NOTE_FIELDS:
+                    out.append(f"{where}: unknown field {k!r} (fields: {', '.join(NOTE_FIELDS)})")
+        return out
+
+
+def find_root(dir_=None, start=None, must_exist=True):
+    """The backlog folder: --dir, else the environment (HOST.env_backlog), else the one the host's options name, else
+    walking up from `start` (the current folder): the first folder whose configuration names one (the host's) or
+    that holds a todo/todo.toml."""
+    if dir_:
+        root = os.path.abspath(dir_)
+    elif _env(HOST.env_backlog)[1]:
+        root = os.path.abspath(_env(HOST.env_backlog)[1])
+    elif named := HOST.named_backlog():
+        root = named
+    else:
+        d, root = os.path.abspath(start or os.getcwd()), None
+        while True:
+            root = HOST.backlog_in(d)
+            if root:
+                break
+            if os.path.isfile(os.path.join(d, "todo", SETTINGS)):
+                root = os.path.join(d, "todo")
+                break
+            if os.path.dirname(d) == d:
+                break
+            d = os.path.dirname(d)
+        if root is None:
+            raise TodoError(f"no backlog found at or above {start or os.getcwd()}: give --dir, {HOST.find_hint}"
+                            f"or make one (`{HOST.prog} init`)")
+    if must_exist and not os.path.isfile(os.path.join(root, SETTINGS)):
+        raise TodoError(f"no backlog at {root} (no {SETTINGS}): `{HOST.prog} init` makes one")
+    return root
+
+
+# --- printing -------------------------------------------------------------------------------------------------------
+# How list, next, show, notes and pick print (--color, --format; main sets both). With colour off the painter returns
+# its text unchanged, so the plain output is byte for byte what it was before colour existed: agents read it.
+
+COLORS = ("auto", "always", "never")
+FORMATS = ("table", "wide", "markdown", "json")
+_SGR = {"bold": "1", "dim": "2", "underline": "4", "red": "31", "green": "32", "yellow": "33", "magenta": "35",
+        "cyan": "36", "white": "97", "orange": "38;5;208"}
+PRIORITY_STYLE = {1: ("red", "bold"), 2: ("yellow",), 4: ("dim",), 5: ("dim",)}
+# What the painter picks out of a line of text: `code`, **bold**, a date, a word that may be a card or annotation id
+_INLINE = re.compile(r"(`[^`\n]+`)|(\*\*[^*\n]+\*\*)|((?<![\w-])\d{4}-\d{2}-\d{2}(?![\w-]))|((?<![\w-])[A-Z]+-\d+(?![\w-]))")
+_HEADING = re.compile(r"#{1,6} ")
+RULES = set("-=─═")   # a line of only these is a separator (the colour and plain outputs draw them differently)
+
+
+class Painter:
+    """Paints text with ANSI escapes when on, and returns it unchanged when off. Every style a piece of text gets is
+    applied to that piece alone (never nested), so a painted span inside a bold title leaves the title bold after it."""
+
+    def __init__(self, on=False):
+        self.on = on
+        self.ids = set()        # the backlog's card and annotation ids, which inline() picks out of text
+
+    def __call__(self, text, *styles):
+        if not self.on or not styles or not text:
+            return text
+        return f"\x1b[{';'.join(_SGR[s] for s in styles)}m{text}\x1b[0m"
+
+    def pad(self, text, width, *styles):
+        """f'{text:<width}' with only the text painted."""
+        return self(text, *styles) + " " * max(0, width - len(text))
+
+    def width(self):
+        """The terminal's width, at most the 118 columns card text is wrapped at."""
+        import shutil
+        return min(WIDTH, shutil.get_terminal_size((WIDTH, 24)).columns)
+
+    def rule(self, char="─"):
+        """A solid line across the terminal (dim)."""
+        return self(char * self.width(), "dim")
+
+    def sep(self, plain):
+        """A separator line: as given when colour is off (agents read it), a solid line across the terminal when on."""
+        return plain if not self.on else self.rule("═" if plain.startswith("=") else "─")
+
+    def inline(self, text, *base):
+        """A line of prose: `code` orange, **bold** bold, dates underlined, the backlog's ids cyan; the rest in base."""
+        if not self.on:
+            return text
+        out, pos = [], 0
+        for m in _INLINE.finditer(text):
+            s = m.group(0)
+            if m.group(4) and s not in self.ids:
+                continue
+            out.append(self(text[pos:m.start()], *base))
+            if m.group(1):
+                out.append(self(s, "orange"))
+            elif m.group(2):
+                out.append(self("**", "dim") + self(s[2:-2], *base, "bold") + self("**", "dim"))
+            elif m.group(3):
+                out.append(self(s, *base, "underline"))
+            else:
+                out.append(self(s, *[b for b in base if b != "dim"], "cyan"))
+            pos = m.end()
+        out.append(self(text[pos:], *base))
+        return "".join(out)
+
+    def heading(self, line):
+        """`## Title` as `## ═══ Title ════...` across the text width (`###` and deeper with ─): the title bold cyan,
+        the rule cyan, so a section's start stands out from the text around it."""
+        hashes, _, title = line.partition(" ")
+        char = "═" if len(hashes) <= 2 else "─"
+        fill = max(3, self.width() - len(hashes) - len(title) - 6)
+        return (self(f"{hashes} ", "dim") + self(char * 3 + " ", "cyan") + self(title, "bold", "cyan")
+                + self(" " + char * fill, "cyan"))
+
+    def body(self, text):
+        """A Markdown body: headings drawn by heading(), fenced code blocks white, the rest through inline()."""
+        if not self.on:
+            return text
+        out, fence = [], False
+        for ln in text.split("\n"):
+            if ln.lstrip().startswith("```"):
+                fence = not fence
+                out.append(self(ln, "white"))
+            elif fence:
+                out.append(self(ln, "white"))
+            elif _HEADING.match(ln):
+                out.append(self.heading(ln))
+            else:
+                out.append(self.inline(ln))
+        return "\n".join(out)
+
+
+P = Painter()          # replaced by main(); off for every other caller (done, edit, ...)
+FMT = "table"
+
+
+def color_wanted(choice, stream=None):
+    """--color: always, never, or auto (a terminal, NO_COLOR unset, TERM not dumb)."""
+    stream = stream or sys.stdout
+    if choice != "auto":
+        return choice == "always"
+    return (hasattr(stream, "isatty") and stream.isatty() and not os.environ.get("NO_COLOR")
+            and os.environ.get("TERM") != "dumb")
+
+
+def _windows_ansi():
+    """Turn on a Windows console's virtual-terminal mode so it reads ANSI colours (Windows 10 and later)."""
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+        k = ctypes.windll.kernel32
+        h = k.GetStdHandle(-11)
+        mode = ctypes.c_uint32()
+        if k.GetConsoleMode(h, ctypes.byref(mode)):
+            k.SetConsoleMode(h, mode.value | 0x0004)
+    except (OSError, AttributeError):
+        pass
+
+
+def _clip(s, n):
+    return s if FMT == "wide" or len(s) <= n else s[:n - 3] + "..."
+
+
+def _marks(B, c):
+    mark = {"done": "x", "dropped": "-", "moved": ">"}.get(c.status) or ("*" if c.next else " ")
+    return mark + ("b" if c.open and B.blocked(c) else " ")
+
+
+def one_line(B, c):
+    mark = _marks(B, c)
+    head = f"{c.id:<7}{mark} P{c.priority}  {c.created or '?':10s}  {c.size or '':<6}"
+    title = _clip(c.title, WIDTH - len(head))
+    if not P.on:
+        return head + title
+    shut = not c.open
+    m0 = {"*": P("*", "cyan", "bold"), "x": P("x", "green"), "-": P("-", "dim"), ">": P(">", "dim")}.get(mark[0], mark[0])
+    m1 = P("b", "magenta") if mark[1] == "b" else mark[1]
+    created = c.created or "?"
+    return (P.pad(c.id, 7, "dim" if shut else "bold") + m0 + m1 + " "
+            + P(f"P{c.priority}", *(() if shut else PRIORITY_STYLE.get(c.priority, ()))) + "  "
+            + P.pad(created, 10, "dim", *(("underline",) if created != "?" else ())) + "  "
+            + P(f"{c.size or '':<6}", "dim") + P.inline(title, *(("dim",) if shut else ())))
+
+
+def fields_line(B, c):
+    bits = [f"kind {c.kind} ({B.kinds.get(c.kind, {}).get('name', '?')})",
+            f"priority {c.priority} ({B.priorities.get(c.priority, '?')})", c.status]
+    if c.size:
+        bits.append(f"size {c.size}")
+    bits.append(f"created {c.created or '?'}")
+    if c.done:
+        bits.append(f"done {c.done}")
+    if c.next:
+        bits.append("NEXT")
+    if not P.on:
+        return " · ".join(bits)
+    def paint(b):
+        if b == "NEXT":
+            return P(b, "cyan", "bold")
+        if b.startswith("priority "):
+            return P(b, *PRIORITY_STYLE.get(c.priority, ("dim",)))
+        return P(b, *{"done": ("green",), "dropped": ("dim",), "open": ()}.get(b, ("dim",))) \
+            if b in STATUSES else P.inline(b, "dim")
+    return P(" · ", "dim").join(paint(b) for b in bits)
+
+
+def _label(text):
+    """`label: rest` with the label dim."""
+    k, sep, rest = text.partition(": ")
+    return P(k + ":", "dim") + " " + rest if sep and P.on else text
+
+
+def show_note(n, out):
+    pin = "  [pinned]" if n.pinned else ""
+    by = f"  by {n.author}" if n.author else ""
+    out.append(f"{P(n.id, 'bold')}  {P(n.created, 'dim', 'underline')}  {P.inline(n.title, 'bold')}{P(pin, 'yellow')}"
+               f"{P(by, 'dim')}")
+    if n.cards:
+        out.append(_label(f"cards: {', '.join(n.cards)}"))
+    if n.body:
+        out.append("")
+        out.append(P.body(n.body))
+
+
+def show_card(B, c, brief=False, skip_notes=()):
+    out = [f"{P(c.id, 'bold')}  {P.inline(c.title, 'bold')}", fields_line(B, c)]
+    blocked = B.blocked(c)
+    if c.depends:
+        out.append(_label(f"depends on: {', '.join(c.depends)}")
+                   + (P(f"   (BLOCKED by open {', '.join(blocked)})", "magenta") if blocked else ""))
+    if c.relates:
+        out.append(_label(f"relates to: {', '.join(c.relates)}"))
+    if c.files:
+        out.append(_label(f"files: {', '.join(c.files)}"))
+    out.append(_label(f"file: {c.path}"))
+    out.append("")
+    if brief:
+        desc = (c.section("Description") or c.body).split("\n\n")[0].split("\n")
+        out += [P.inline(ln) for ln in desc[:12]]
+        if len(desc) > 12:
+            out.append(P(f"  ... ({len(desc) - 12} more lines: {HOST.name} show {c.id})", "dim"))
+        acc = c.section("Acceptance criteria")
+        if acc:
+            out += ["", P.heading("## Acceptance criteria") if P.on else "Acceptance criteria:", P.body(acc)]
+    else:
+        out.append(P.body(c.body))
+    rel = B.related(c)
+    if rel:
+        out += ["", P("related cards:", "bold")] + [f"  {one_line(B, r)}   {P(f'({how})', 'dim')}" for r, how in rel]
+    notes = [n for n in B.notes_for(c.id) if n.id not in skip_notes]
+    for n in notes:
+        out += ["", P.sep("-" * 40)]
+        if n.handoff:
+            # A handoff names every card of its session, so in full it would repeat under each one: a pointer
+            pin = "  [pinned]" if n.pinned else ""
+            out.append(f"{P('handoff:', 'bold')} {P(n.id, 'bold')}  {P(n.created, 'dim', 'underline')}  "
+                       f"{P.inline(n.title)}{P(pin, 'yellow')}   "
+                       + P(f"(`{HOST.name} show {n.id}` prints it" + (f"; `{HOST.name} next` shows it first)" if n.pinned else ")"),
+                           "dim"))
+            continue
+        out.append(P("annotation:", "bold"))
+        show_note(n, out)
+    return "\n".join(out)
+
+
+# --- the other formats: json (for scripts) and markdown (to paste) ------------------------------------------------------
+
+def card_json(B, c):
+    """A card as JSON: its front-matter fields (as in the card file, defaults filled), body, path and blockers."""
+    return {**{k: getattr(c, k) for k in CARD_FIELDS}, "blocked_by": B.blocked(c), "path": c.path, "body": c.body}
+
+
+def note_json(n):
+    return {**{k: getattr(n, k) for k in NOTE_FIELDS}, "path": n.path, "body": n.body}
+
+
+def print_json(obj):
+    print(json.dumps(obj, indent=2, ensure_ascii=False))
+
+
+def _md_cell(s):
+    return str(s).replace("|", "\\|").replace("\n", " ")
+
+
+def md_table(B, cards, extra=None):
+    """Cards as a Markdown table; extra: {card id: text} for a last column."""
+    head = "| id | marks | P | created | size | title |" + (" |" if extra else "")
+    rows = [head, "|---|---|---|---|---|---|" + ("---|" if extra else "")]
+    for c in cards:
+        marks = _marks(B, c).strip() or ""
+        row = [c.id, f"`{marks}`" if marks else "", f"P{c.priority}", c.created or "?", c.size or "", c.title]
+        if extra:
+            row.append(extra.get(c.id, ""))
+        rows.append("| " + " | ".join(_md_cell(x) for x in row) + " |")
+    return "\n".join(rows)
+
+
+def _demote(body, by=2):
+    """A card's own `## Section` headings, nested under the heading this output gives the card."""
+    return re.sub(r"^(#+) ", lambda m: "#" * min(6, len(m.group(1)) + by) + " ", body, flags=re.M)
+
+
+def md_note(n, level=3):
+    pin = " (pinned)" if n.pinned else ""
+    out = [f"{'#' * level} {n.id}: {n.title}{pin}", "", f"{n.created}" + (f", by {n.author}" if n.author else "")
+           + (f"; cards: {', '.join(n.cards)}" if n.cards else "")]
+    if n.body:
+        out += ["", _demote(n.body, level - 1)]
+    return "\n".join(out)
+
+
+def md_card(B, c, brief=False):
+    out = [f"### {c.id}: {c.title}", "", fields_line(B, c)]
+    for label, ids in (("depends on", c.depends), ("relates to", c.relates), ("files", c.files)):
+        if ids:
+            out.append(f"- {label}: {', '.join(ids)}")
+    if brief:
+        out += ["", (c.section("Description") or c.body).split("\n\n")[0]]
+        acc = c.section("Acceptance criteria")
+        if acc:
+            out += ["", "#### Acceptance criteria", "", acc]
+    else:
+        out += ["", _demote(c.body)]
+    rel = B.related(c)
+    if rel:
+        out += ["", "#### Related cards", "", md_table(B, [r for r, _ in rel], {r.id: how for r, how in rel})]
+    return "\n".join(out)
+
+
+# --- commands -------------------------------------------------------------------------------------------------------
+
+def _load(a):
+    B = Backlog(find_root(a.dir))
+    P.ids = set(B.cards) | set(B.notes)
+    return B
+
+
+def cmd_list(a):
+    B = _load(a)
+    cs = list(B.cards.values())
+    if not a.all:
+        cs = [c for c in cs if c.status == (a.status or "open")] if a.status != "any" else cs
+    if a.kind:
+        cs = [c for c in cs if c.kind in a.kind]
+    if a.max_priority:
+        cs = [c for c in cs if c.priority <= a.max_priority]
+    if a.next:
+        cs = [c for c in cs if c.next]
+    if a.file:
+        cs = [c for c in cs if any(fnmatch.fnmatch(f, g) or g in f for f in c.files for g in a.file)]
+    if a.relates:
+        ids = {r.id for r, _ in B.related(B.get(a.relates))}
+        cs = [c for c in cs if c.id in ids]
+    if a.grep:
+        rx = re.compile(a.grep.replace("\\|", "|"), re.I)     # grep's `\|` is alternation, as `|` is
+        cs = [c for c in cs if rx.search(c.title) or rx.search(c.body)]
+    key = {"priority": B.sort_key, "date": lambda c: (c.created or "9999", B.sort_key(c)),
+           "id": lambda c: B.sort_key(c)[2:]}[a.sort]
+    cs.sort(key=key)
+    if FMT == "json":
+        return print_json([card_json(B, c) for c in cs])
+    if FMT == "markdown":
+        print(md_table(B, cs))
+        return
+    moved = ", > moved" if any(c.status == "moved" for c in cs) else ""
+    print(P(f"{'id':<7}{'':2s} {'P':2s}  {'created':10s}  {'size':<6}title", "dim")
+          + P(f"        (* next, b blocked, x done, - dropped{moved})", "dim"))
+    for c in cs:
+        print(one_line(B, c))
+    print(P(f"\n{len(cs)} card(s); {sum(c.open for c in B.cards.values())} open of {len(B.cards)} in {B.root}", "dim"))
+
+
+def cmd_pick(a):
+    B = _load(a)
+    cs = [c for c in B.cards.values() if c.open and (a.kind is None or c.kind in a.kind)]
+    skipped_user = [c for c in cs if not B.agent_kind(c.kind)] if not a.any_kind else []
+    cs = [c for c in cs if c not in skipped_user]
+    blocked = [c for c in cs if B.blocked(c)] if not a.blocked else []
+    cs = sorted((c for c in cs if c not in blocked), key=B.sort_key)
+    if FMT == "json":
+        return print_json([card_json(B, c) for c in cs[:max(1, a.n)]])
+    if not cs:
+        print("nothing to pick: no open, unblocked card" + (" of those kinds" if a.kind else ""))
+        return 0
+    if FMT == "markdown":
+        print(md_table(B, cs[:a.n]) if a.n > 1 else md_card(B, cs[0], brief=a.brief))
+        return 0
+    if a.n > 1:
+        for c in cs[:a.n]:
+            print(one_line(B, c))
+    else:
+        print(show_card(B, cs[0], brief=a.brief))
+        if len(cs) > 1:
+            print("\n" + P("then:", "bold"))
+            for c in cs[1:5]:
+                print("  " + one_line(B, c))
+    left = []
+    if skipped_user:
+        left.append(f"{len(skipped_user)} for a person (kinds with agent = false; --any-kind includes them)")
+    if blocked:
+        left.append(f"{len(blocked)} blocked by open dependencies (--blocked includes them)")
+    if left:
+        print(P("\nleft out: " + "; ".join(left), "dim"))
+
+
+def latest_handoff(B):
+    hs = [n for n in B.notes.values() if n.handoff and n.pinned]
+    return max(hs, key=lambda n: (n.created, int(NOTE_RE.match(n.id).group(1)) if NOTE_RE.match(n.id) else 0),
+               default=None)
+
+
+def cmd_next(a):
+    B = _load(a)
+    cs = sorted((c for c in B.cards.values() if c.next and c.open), key=B.sort_key)
+    h = latest_handoff(B)
+    shown = {n.id for n in B.notes.values() if n.handoff and not n.pinned}   # superseded handoffs: `show` has them
+    if FMT in ("json", "markdown"):
+        return _next_other(B, cs, h, shown, a)
+    if h:
+        out = [P("HANDOFF from the last session", "bold", "yellow") + P.inline(f" (`{HOST.name} handoff` writes the next one)"),
+               P.sep("=" * 60)]
+        show_note(h, out)
+        print("\n".join(out) + "\n\n" + P.sep("=" * 60))
+        shown.add(h.id)
+    else:
+        print(f"no handoff yet: the last session left none (`{HOST.name} handoff` writes one)\n")
+    full = a.show or len(cs) == 1
+    if not cs:
+        print(f"no card is marked next (`{HOST.name} edit ID --next` marks one; `{HOST.name} pick` suggests one)")
+    elif full:
+        print(P("NEXT:", "bold", "cyan"))
+        for c in cs:
+            print(show_card(B, c, brief=a.brief, skip_notes=shown))
+            print()
+            shown |= {n.id for n in B.notes_for(c.id)}       # show_card printed them
+    else:
+        print(P("NEXT", "bold", "cyan") + P.inline(f" (`{HOST.name} show ID` for one in full):"))
+        for c in cs:
+            print("  " + one_line(B, c))
+    if len(cs) > MANY_NEXT:
+        print(P(f"\n{len(cs)} cards are marked next, so the mark no longer says where to start: keep it on the few "
+                f"to begin with, unmark the rest (`{HOST.name} edit ID... --no-next`; `{HOST.name} pick` still finds them by "
+                "priority)", "yellow"))
+    for n in _next_extra(B, cs, shown):
+        out = ["", P.sep("-" * 40), P("annotation:", "bold")]
+        show_note(n, out)
+        print("\n".join(out))
+
+
+def _next_extra(B, cs, shown):
+    """The annotations `next` prints after the cards: pinned ones and those naming a marked card, not yet shown."""
+    ids = {c.id for c in cs}
+    extra = [n for n in B.notes.values() if n.id not in shown and (n.pinned or ids & set(n.cards))]
+    return sorted(extra, key=lambda n: (not n.pinned, n.created))
+
+
+def _next_other(B, cs, h, shown, a):
+    """`next --format json|markdown`: the handoff, the marked cards and the annotations, in that order."""
+    shown = shown | ({h.id} if h else set())
+    if a.show or len(cs) == 1:
+        for c in cs:
+            shown |= {n.id for n in B.notes_for(c.id)}
+    extra = _next_extra(B, cs, shown)
+    if FMT == "json":
+        return print_json({"handoff": note_json(h) if h else None, "next": [card_json(B, c) for c in cs],
+                           "annotations": [note_json(n) for n in extra]})
+    out = ["## Handoff", "", md_note(h) if h else "No handoff yet.", "", "## Next", ""]
+    if not cs:
+        out.append("No card is marked next.")
+    elif a.show or len(cs) == 1:
+        out += ["\n\n".join(md_card(B, c, brief=a.brief) for c in cs)]
+    else:
+        out.append(md_table(B, cs))
+    if extra:
+        out += ["", "## Annotations", "", "\n\n".join(md_note(n) for n in extra)]
+    print("\n".join(out))
+
+
+HANDOFF_TEMPLATE = """\
+## Done this session
+- what changed and why, with the commits' subjects (or: uncommitted, and why)
+
+## State
+- verified: the commands run and their results; what the user checked, in their words
+- not verified: what was not tested, known risks
+
+## Next
+- where to start (the cards marked next) and why that order; what the user asked for that is not yet a card
+
+## Watch out
+- traps met, decisions the user made (and where they are recorded), open questions for the user
+"""
+
+
+def cmd_handoff(a):
+    if a.template:
+        print(HANDOFF_TEMPLATE, end="")
+        return
+    B = _load(a)
+    if a.last:
+        h = latest_handoff(B)
+        if not h:
+            print("no handoff yet")
+            return
+        out = []
+        show_note(h, out)
+        print("\n".join(out))
+        return
+    if not a.note:
+        raise TodoError(f"--note TEXT is required (- reads stdin); `{HOST.name} handoff --template` prints the sections to fill")
+    _ids_exist(B, a.ids + a.next)
+    text = _text(a.note)
+    missing = [s for s in ("Done", "State", "Next") if not re.search(rf"^## {s}", text, re.M)]
+    if missing and not a.force:
+        raise TodoError(f"the handoff has no section {', '.join(missing)} (`{HOST.name} handoff --template`; --force to "
+                        "write it anyway)")
+    retired = []
+    for n in B.notes.values():
+        if n.handoff and n.pinned:
+            n.meta["pinned"] = False
+            n.save(NOTE_FIELDS)
+            retired.append(n.id)
+    if a.next:
+        for c in B.cards.values():
+            want = c.id in a.next
+            if bool(c.next) != want:
+                c.meta["next"] = want
+                c.save(CARD_FIELDS)
+    ident = B.next_note_id()
+    meta = {"id": ident, "title": a.title or f"Handoff {a.date or today()}", "created": a.date or today(),
+            "author": a.author or "", "cards": list(dict.fromkeys(a.ids + a.next)), "pinned": True, "handoff": True}
+    it = Item(B.note_path(ident), meta, text)
+    it.save(NOTE_FIELDS)
+    marked = sorted((c.id for c in B.cards.values() if c.next and c.open), key=lambda i: B.sort_key(B.cards[i]))
+    print(f"{ident}  {meta['title']}  (pinned; `{HOST.name} next` shows it first)\nwrote {it.path}")
+    if retired:
+        print(f"unpinned the previous handoff: {', '.join(retired)}")
+    print("marked next: " + (", ".join(marked) or "nothing (`--next ID...` marks cards)"))
+
+
+def cmd_show(a):
+    B = _load(a)
+    items = [B.get(ident) for ident in a.ids]
+    if FMT == "json":
+        return print_json([note_json(it) if it.id in B.notes else card_json(B, it) for it in items])
+    if FMT == "markdown":
+        print("\n\n".join(md_note(it) if it.id in B.notes else md_card(B, it, brief=a.brief) for it in items))
+        return
+    for ident in a.ids:
+        it = B.get(ident)
+        if ident in B.notes:
+            out = []
+            show_note(it, out)
+            print("\n".join(out))
+            for r in it.cards:
+                if r in B.cards:
+                    print("  " + one_line(B, B.cards[r]))
+        else:
+            print(show_card(B, it, brief=a.brief))
+        if len(a.ids) > 1:
+            print("\n" + P.sep("=" * 60) + "\n")
+
+
+def _ids_exist(B, ids):
+    bad = [i for i in ids if i not in B.cards]
+    if bad:
+        raise TodoError(f"no card {', '.join(bad)}")
+
+
+def _new_card(B, ident, f):
+    """The Item `todo new` writes for card `ident` from its fields `f` (title, kind, priority, size, description,
+    accept, depends, relates, files, note, next, date), already checked."""
+    meta = {"id": ident, "title": f["title"], "kind": f["kind"], "priority": f.get("priority") or B.default_priority,
+            "status": "open", "created": f.get("date") or today(), "next": bool(f.get("next")),
+            "size": f.get("size") or "", "depends": list(f.get("depends", [])), "relates": list(f.get("relates", [])),
+            "files": list(f.get("files", []))}
+    pairs = [("Description", f.get("description") or "(to write: what, why, where to start)"),
+             ("Acceptance criteria", "\n".join(f"- {x}" for x in f.get("accept", [])) or "(to write: when is it done)"),
+             ("Notes", f.get("note") or "")]
+    return Item(B.card_path(ident), meta, join_sections(pairs))
+
+
+def _check_kind_priority(B, kind, pr):
+    """The problems with a kind and a priority for a new card ([] when both are fine)."""
+    out = []
+    if kind not in B.kinds:
+        out.append(f"kind {kind!r} is not in {SETTINGS} (kinds: {', '.join(B.kinds) or 'none'}); "
+                   f"`{HOST.name} init --kind {kind}=NAME` adds it")
+    if pr is not None and pr not in B.priorities:
+        out.append(f"priority {pr!r} is not one of {sorted(B.priorities)}")
+    return out
+
+
+# The options of `todo new` that describe one card, with their argparse defaults (--from-file takes none of them).
+NEW_CARD_OPTIONS = {"priority": None, "size": "", "description": None, "accept": [], "depends": [], "relates": [],
+                    "files": [], "note": None, "next": False, "date": None}
+
+
+def cmd_new(a):
+    if a.from_file:
+        given = [k for k, v in NEW_CARD_OPTIONS.items() if getattr(a, k) != v]
+        if a.kind or a.title or given:
+            raise TodoError("--from-file takes the cards from the file: give no KIND, TITLE or card options "
+                            f"({', '.join('--' + k for k in given) or 'KIND TITLE'}); its [defaults] table sets "
+                            "what every card shares")
+        return new_from_file(a)
+    if not (a.kind and a.title):
+        raise TodoError(f"give KIND and TITLE (`{HOST.name} new T \"One line\"`), or --from-file FILE for many cards")
+    B = _load(a)
+    problems = _check_kind_priority(B, a.kind, a.priority)
+    if problems:
+        raise TodoError(problems[0])
+    _ids_exist(B, a.depends + a.relates)
+    if a.date and not DATE_RE.fullmatch(a.date):
+        raise TodoError(f"--date {a.date!r} is not YYYY-MM-DD")
+    ident = B.next_id(a.kind)
+    it = _new_card(B, ident, {k: getattr(a, k) for k in NEW_CARD_OPTIONS} | {"kind": a.kind, "title": a.title})
+    if a.dry_run:
+        print(f"{ident}  {a.title}\n(dry run: nothing written; it would be {it.path})")
+        return
+    it.save(CARD_FIELDS)
+    print(f"{ident}  {a.title}\nwrote {it.path}")
+
+
+# --- todo new --from-file -------------------------------------------------------------------------------------------
+
+# field: (the types it may have, what to say when it has another). accept may be one text or a list.
+FILE_FIELDS = {
+    "key": (str, "a text"), "kind": (str, "a text"), "title": (str, "a text"), "priority": (int, "a number"),
+    "size": (str, "a text"), "description": (str, "a text"), "accept": ((str, list), "a text or a list of texts"),
+    "depends": (list, "a list of keys or ids"), "relates": (list, "a list of keys or ids"),
+    "files": (list, "a list of paths"), "note": (str, "a text"), "next": (bool, "true or false"),
+    "date": (str, "a YYYY-MM-DD text"),
+}
+FILE_DEFAULTS = [k for k in FILE_FIELDS if k not in ("key", "title")]
+
+
+def _check_fields(where, table, allowed):
+    out = []
+    for k, v in table.items():
+        if k not in allowed:
+            out.append(f"{where}: unknown key {k!r} (keys: {', '.join(allowed)})")
+            continue
+        types, what = FILE_FIELDS[k]
+        if isinstance(v, bool) and bool not in (types if isinstance(types, tuple) else (types,)):
+            out.append(f"{where}: {k} must be {what}, not {v!r}")
+        elif not isinstance(v, types):
+            out.append(f"{where}: {k} must be {what}, not {v!r}")
+        elif isinstance(v, list) and not all(isinstance(x, str) for x in v):
+            out.append(f"{where}: {k} must be {what} (texts), not {v!r}")
+        elif k == "date" and not DATE_RE.fullmatch(v):
+            out.append(f"{where}: date {v!r} is not YYYY-MM-DD")
+    return out
+
+
+def _cycles(deps):
+    """Every cycle in {key: [keys it depends on]}, each as a list of keys ending where it started."""
+    out, state = [], {}
+
+    def visit(k, path):
+        state[k] = 1
+        for d in deps.get(k, []):
+            if state.get(d) == 1:
+                out.append(path[path.index(d):] + [d])
+            elif d not in state:
+                visit(d, path + [d])
+        state[k] = 2
+    for k in deps:
+        if k not in state:
+            visit(k, [k])
+    return out
+
+
+def parse_card_file(B, text, source="FILE"):
+    """Check a --from-file TOML text against the backlog `B` and give its cards to write: [(id, key or "", fields)],
+    keys in depends and relates already replaced by the new ids. Raises TodoError listing every problem, so nothing
+    is written unless the whole file is sound."""
+    try:
+        data = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as e:
+        raise TodoError(f"{source}: not valid TOML: {e}") from None
+    problems = [f"{source}: unknown top-level key {k!r} (keys: card, defaults)" for k in data
+                if k not in ("card", "defaults")]
+    defaults = data.get("defaults", {})
+    cards = data.get("card", [])
+    if not isinstance(defaults, dict):
+        problems.append(f"{source}: defaults must be a table ([defaults])")
+        defaults = {}
+    if not isinstance(cards, list) or not all(isinstance(c, dict) for c in cards):
+        raise TodoError("\n".join(problems + [f"{source}: cards must be [[card]] tables"]))
+    if not cards:
+        problems.append(f"{source}: no [[card]] tables")
+    problems += _check_fields(f"{source} [defaults]", defaults, FILE_DEFAULTS)
+    keys = {}
+    for n, c in enumerate(cards, 1):
+        where = f"{source} card {n}" + (f" ({c['key']})" if isinstance(c.get("key"), str) else "")
+        problems += _check_fields(where, c, list(FILE_FIELDS))
+        key = c.get("key")
+        if isinstance(key, str):
+            if not key.strip():
+                problems.append(f"{where}: an empty key")
+            elif ID_RE.match(key):
+                problems.append(f"{where}: key {key!r} looks like a card id; a key names a card of this file "
+                                "(\"parser\", \"ui-1\"), an id an existing card")
+            elif key in keys:
+                problems.append(f"{where}: key {key!r} is also card {keys[key]}'s")
+            else:
+                keys[key] = n
+        if not isinstance(c.get("title"), str) or not c.get("title", "").strip():
+            problems.append(f"{where}: no title")
+    if problems:
+        raise TodoError("\n".join(problems))
+    # every field is the right type from here on
+    merged, next_num, out = [], {}, []
+    for n, c in enumerate(cards, 1):
+        f = {**defaults, **c}
+        f["accept"] = [f["accept"]] if isinstance(f.get("accept"), str) else f.get("accept", [])
+        where = f"{source} card {n}" + (f" ({c['key']})" if c.get("key") else "")
+        if not f.get("kind"):
+            problems.append(f"{where}: no kind (give kind, or kind in [defaults])")
+        else:
+            problems += [f"{where}: {p}" for p in _check_kind_priority(B, f["kind"], f.get("priority"))]
+        for k in ("depends", "relates"):
+            for r in f.get(k, []):
+                if r not in keys and r not in B.cards:
+                    problems.append(f"{where}: {k} names {r!r}, which is neither a key in this file nor a card")
+                if r == c.get("key"):
+                    problems.append(f"{where}: {k} names the card itself")
+        merged.append(f)
+    deps = {c["key"]: [d for d in f.get("depends", []) if d in keys and d != c["key"]]
+            for c, f in zip(cards, merged) if c.get("key")}
+    for cyc in _cycles(deps):
+        problems.append(f"{source}: depends goes round in a cycle: {' -> '.join(cyc)}")
+    if problems:
+        raise TodoError("\n".join(problems))
+    ids = {}
+    for c, f in zip(cards, merged):
+        kind = f["kind"]
+        if kind not in next_num:
+            next_num[kind] = int(ID_RE.match(B.next_id(kind)).group(2))
+        ident = f"{kind}-{next_num[kind]}"
+        next_num[kind] += 1
+        if c.get("key"):
+            ids[c["key"]] = ident
+        out.append((ident, c.get("key", ""), f))
+    for _, _, f in out:
+        for k in ("depends", "relates"):
+            f[k] = list(dict.fromkeys(ids.get(r, r) for r in f.get(k, [])))
+    return out
+
+
+def new_from_file(a):
+    B = _load(a)
+    source = "stdin" if a.from_file == "-" else a.from_file
+    if a.from_file == "-":
+        text = sys.stdin.read()
+    else:
+        try:
+            with open(a.from_file, encoding="utf-8-sig") as fh:
+                text = fh.read()
+        except OSError as e:
+            raise TodoError(f"--from-file {a.from_file}: {e.strerror}") from None
+    cards = parse_card_file(B, text, source)
+    items = [(_new_card(B, ident, f), key) for ident, key, f in cards]
+    w = max(len(k or "-") for _, k in items)
+    if not a.dry_run:
+        for it, _ in items:
+            it.save(CARD_FIELDS)
+    for it, key in items:
+        links = "".join(f"  {k} {', '.join(it.meta[k])}" for k in ("depends", "relates") if it.meta[k])
+        print(f"{key or '-':{w}s} -> {it.id:<7} {_clip(it.meta['title'], 70)}{links}")
+    print(f"\n{len(items)} card(s) " + ("(dry run: nothing written)" if a.dry_run else f"written to {B.root}"))
+
+
+def cmd_done(a):
+    B = _load(a)
+    c = B.cards.get(a.id) or B.get(a.id)
+    if a.id not in B.cards:
+        raise TodoError(f"{a.id} is an annotation; `{HOST.name} edit {a.id} --no-pin` retires it")
+    date = a.date or today()
+    was_next = bool(c.next) and c.open
+    c.meta.update(status="dropped" if a.drop else "done", done=date, next=False)
+    c.add_note(f"{'Dropped' if a.drop else 'Done'} {date}" + (f": {a.note}" if a.note else "."))
+    c.save(CARD_FIELDS)
+    print(f"{c.id} {c.meta['status']} {date}")
+    waiting = [o for o in B.cards.values() if a.id in o.depends and o.open and not B.blocked(o)]
+    if waiting:
+        print("now unblocked: " + ", ".join(o.id for o in waiting))
+    if was_next and not any(o.next and o.open for o in B.cards.values()):
+        top = sorted((o for o in B.cards.values() if o.open and not B.blocked(o) and B.agent_kind(o.kind)),
+                     key=B.sort_key)
+        print(f"warning: {c.id} was the last card marked next, so `{HOST.name} next` has nowhere to start: "
+              f"`{HOST.name} edit ID --next` marks one" + (f" (`{HOST.name} pick` suggests {top[0].id})" if top else ""))
+
+
+def _parse_set(kv):
+    if "=" not in kv:
+        raise TodoError(f"--set needs KEY=VALUE, got {kv!r}")
+    k, v = kv.split("=", 1)
+    try:
+        return k.strip(), tomllib.loads(f"v = {v}")["v"]
+    except tomllib.TOMLDecodeError:
+        return k.strip(), v
+
+
+def cmd_edit(a):
+    B = _load(a)
+    items = [B.get(i) for i in dict.fromkeys(a.ids)]     # every id checked before anything is written
+    if a.editor:
+        if len(items) > 1:
+            raise TodoError("--editor opens one card at a time")
+        editor = os.environ.get("VISUAL") or os.environ.get("EDITOR") or ("notepad" if os.name == "nt" else "vi")
+        return subprocess.call([*editor.split(), items[0].path])
+    if a.title and len(items) > 1:
+        raise TodoError("--title names one card: give one ID")
+    plans = [(it, _edit(B, it, a)) for it in items]        # every change checked before anything is written
+    for it, (order, changed) in plans:
+        it.save(order)
+        print(f"{it.id}: {', '.join(dict.fromkeys(changed))} updated ({it.path})")
+
+
+def _edit(B, it, a):
+    """Apply the options to one card or annotation in memory; returns (its field order, what changed)."""
+    is_note = it.id in B.notes
+    order = NOTE_FIELDS if is_note else CARD_FIELDS
+    changed = []
+    if a.title:
+        it.meta["title"] = a.title
+        changed.append("title")
+    if a.priority is not None:
+        if a.priority not in B.priorities:
+            raise TodoError(f"priority {a.priority} is not one of {sorted(B.priorities)}")
+        it.meta["priority"] = a.priority
+        changed.append("priority")
+    if a.status:
+        it.meta["status"] = a.status
+        if a.status != "open" and not it.meta.get("done"):
+            it.meta["done"] = today()
+        if a.status == "open":
+            it.meta.pop("done", None)
+        changed.append("status")
+    if a.next is not None:
+        it.meta["next"] = a.next
+        changed.append("next")
+    if a.pin is not None:
+        it.meta["pinned"] = a.pin
+        changed.append("pinned")
+    for kv in a.set:
+        k, v = _parse_set(kv)
+        if k not in order:
+            raise TodoError(f"--set {k}: not a field (fields: {', '.join(order)})")
+        it.meta[k] = v
+        changed.append(k)
+    for kv in a.add:
+        k, v = _parse_set(kv)
+        if not isinstance(it.meta.get(k, []), list):
+            raise TodoError(f"--add {k}: not a list field")
+        vals = v if isinstance(v, list) else [v]
+        if k in ("depends", "relates", "cards"):
+            _ids_exist(B, vals)
+        it.meta[k] = list(dict.fromkeys(list(it.meta.get(k, [])) + [str(x) for x in vals]))
+        changed.append(k)
+    for kv in a.remove:
+        k, v = _parse_set(kv)
+        vals = {str(x) for x in (v if isinstance(v, list) else [v])}
+        it.meta[k] = [x for x in it.meta.get(k, []) if x not in vals]
+        changed.append(k)
+    for name, text in a.section:
+        it.set_section(name, _text(text))
+        changed.append(f"section {name}")
+    if a.append_note:
+        if is_note:
+            it.body = (it.body + "\n\n" if it.body else "") + _text(a.append_note)
+        else:
+            it.add_note(_text(a.append_note))
+        changed.append("notes")
+    if not changed:
+        raise TodoError("nothing to change: give a field option, --set, --add, --remove, --section, --append-note "
+                        f"or --editor (`{HOST.name} edit -h`)")
+    return order, changed
+
+
+_STDIN = []        # stdin, read once: `todo edit A B --append-note -` gives both cards the same text
+
+
+def _text(t):
+    if t != "-":
+        return t
+    if not _STDIN:
+        _STDIN.append(sys.stdin.read().strip())
+    return _STDIN[0]
+
+
+def cmd_annotate(a):
+    B = _load(a)
+    _ids_exist(B, a.ids)
+    ident = B.next_note_id()
+    meta = {"id": ident, "title": a.title, "created": a.date or today(), "author": a.author or "", "cards": a.ids,
+            "pinned": a.pin}
+    it = Item(B.note_path(ident), meta, _text(a.note) if a.note else "")
+    it.save(NOTE_FIELDS)
+    print(f"{ident}  {a.title}\nwrote {it.path}")
+
+
+def cmd_notes(a):
+    B = _load(a)
+    ns = list(B.notes.values())
+    if a.id:
+        ns = [n for n in ns if a.id in n.cards]
+    ns.sort(key=lambda n: (not n.pinned, n.created), reverse=False)
+    if FMT == "json":
+        return print_json([note_json(n) for n in ns])
+    if FMT == "markdown":
+        if a.full:
+            print("\n\n".join(md_note(n) for n in ns))
+        else:
+            print("\n".join(["| id | pinned | created | title | cards |", "|---|---|---|---|---|"]
+                            + ["| " + " | ".join(_md_cell(x) for x in (n.id, "yes" if n.pinned else "", n.created,
+                                                                       n.title, ", ".join(n.cards))) + " |"
+                               for n in ns]))
+        return
+    if not ns:
+        print("no annotations" + (f" naming {a.id}" if a.id else ""))
+    for n in ns:
+        if a.full:
+            out = []
+            show_note(n, out)
+            print("\n".join(out) + "\n")
+        else:
+            pin = "pinned " if n.pinned else "       "
+            cards = f"  [{', '.join(n.cards)}]" if n.cards else ""
+            text = _clip(n.title + cards, WIDTH - 30)
+            title, _, rest = text.partition("  [")
+            text = P.inline(title) + (P.inline("  [" + rest, "dim") if rest else "") if P.on else text
+            print(f"{P.pad(n.id, 6, 'bold')} {P(pin, 'yellow')}{P.pad(n.created, 10, 'dim', 'underline')}  " + text)
+
+
+def cmd_check(a):
+    B = _load(a)
+    problems = B.check()
+    for p in problems:
+        print("ERROR    " + p)
+    print(f"\n{len(B.cards)} card(s), {len(B.notes)} annotation(s): "
+          + ("all well formed" if not problems else f"{len(problems)} problem(s)"))
+    return 1 if problems else 0
+
+
+def cmd_init(a):
+    named = a.dir or _env(HOST.env_backlog)[1] or HOST.named_backlog()
+    root = find_root(a.dir, must_exist=False) if named else None
+    if root is None:
+        try:
+            root = find_root(None, must_exist=False)
+        except TodoError:
+            root = os.path.abspath("todo")
+    if os.path.isfile(os.path.join(root, SETTINGS)):
+        B = Backlog(root)
+        if not a.kind:
+            raise TodoError(f"a backlog exists at {root}; `{HOST.name} init --kind K=NAME` adds a kind to it")
+    else:
+        os.makedirs(os.path.join(root, "notes"), exist_ok=True)
+        with open(os.path.join(root, SETTINGS), "w", encoding="utf-8", newline="\n") as f:
+            f.write(f"name = {_val(a.name or os.path.basename(os.path.dirname(root)))}\n")
+        B = Backlog(root)
+    for kv in a.kind:
+        if "=" not in kv:
+            raise TodoError(f"--kind needs K=NAME, got {kv!r}")
+        k, name = kv.split("=", 1)
+        if not re.fullmatch(r"[A-Z][A-Za-z]*", k):
+            raise TodoError(f"--kind {k}: a kind is a capital letter, then letters (it starts card ids: {k}-1)")
+        B.kinds[k] = {"name": name}
+    for k in a.user_kind:
+        B.kinds.setdefault(k, {"name": "needs a person"})["agent"] = False
+    if a.name:
+        B.name = a.name
+    B.save_settings()
+    kinds = ", ".join(f"{k} ({v['name']})" for k, v in B.kinds.items())
+    print(f"backlog: {root}\nkinds: {kinds or 'none yet'}"
+          + ("" if B.kinds else f"\nadd one: {HOST.prog} init --kind T=\"engineering\""))
+
+
+# --- todo move ------------------------------------------------------------------------------------------------------
+
+# An id in text, maybe qualified by the key of the backlog it lives in (`ie:F-3`: how a reference across backlogs reads)
+_REF = re.compile(r"(?<![\w:/.-])(?:([A-Za-z0-9][\w.-]*):)?([A-Z][A-Za-z]*-\d+)(?![\w-])")
+
+
+def _same(a, b):
+    return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
+
+
+def backlog_owner(root):
+    """(key, folder) of what the backlog at `root` belongs to: the host's answer (a key that names the backlog, the
+    folder its paths are relative to), else ("", the folder above the backlog)."""
+    return HOST.owner(root) or ("", os.path.dirname(os.path.abspath(root)))
+
+
+def backlog_key(root):
+    """The key naming the backlog at `root`, or "" when none does."""
+    return backlog_owner(root)[0]
+
+
+def move_target(to):
+    """The backlog folder `move --to` names: a backlog folder, or what the host makes of it (a key, a folder of
+    its own kind)."""
+    p = os.path.abspath(to)
+    if os.path.isfile(os.path.join(p, SETTINGS)):
+        return p
+    root = HOST.move_target(to)
+    if root:
+        return root
+    raise TodoError(f"--to {to}: no backlog there (no {SETTINGS}); give a backlog folder")
+
+
+def _ref(B, ident):
+    """How text in another backlog names `ident` of backlog B: `KEY:ID`, or `ID in <folder>` when no key names B."""
+    return f"{B.key}:{ident}" if B.key else f"{ident} in {B.root}"
+
+
+def _bname(B):
+    return B.key or B.root
+
+
+def _show_cmd(B, ident):
+    return HOST.show_cmd(B.key, B.root, ident)
+
+
+def _ids_for(olds, taken, renumber):
+    """{old id: id in the target}: each keeps its id unless `taken` has it (or renumber), else the next number of its
+    prefix above everything taken or kept."""
+    def split(i):
+        m = ID_RE.match(i)
+        return (m.group(1), int(m.group(2))) if m else (i, 0)
+    out = {} if renumber else {o: o for o in olds if o not in taken}
+    top = {}
+    for i in [*taken, *out.values()]:
+        k, n = split(i)
+        top[k] = max(top.get(k, 0), n)
+    for o in olds:
+        if o not in out:
+            k, _ = split(o)
+            top[k] = top.get(k, 0) + 1
+            out[o] = f"{k}-{top[k]}"
+    return out
+
+
+def plan_move(S, T, ids, date, renumber=False):
+    """Move the cards `ids` of backlog S to backlog T, in memory: {"remap": {old id: new id}, "cards": [(old, new
+    Item)], "notes": [(old, new Item, ids that stay)], "cut": [(card id, field, id)], "skipped": [handoff ids],
+    "save": [(Item, field order) to write, T's first]}. S's items are changed in place (stubs replace the moved
+    cards in S.cards); T is not touched."""
+    moved = sorted((S.cards[i] for i in dict.fromkeys(ids)), key=lambda c: Backlog.sort_key(c)[2:])
+    mset = {c.id for c in moved}
+    remap = _ids_for([c.id for c in moved], set(T.cards), renumber)
+    named = [n for n in S.notes.values() if mset & set(n.cards)]
+    notes = sorted((n for n in named if not n.handoff), key=lambda n: int(NOTE_RE.match(n.id).group(1))
+                   if NOTE_RE.match(n.id) else 0)
+    remap |= _ids_for([n.id for n in notes], set(T.notes), renumber)
+
+    def carry(text):
+        """Text going from S to T: ids that moved get their new ids, ids that stay read KEY:ID, T's own KEY:ID ID."""
+        def sub(m):
+            q, ident = m.group(1), m.group(2)
+            if q:
+                return ident if T.key and q.casefold() == T.key.casefold() else m.group(0)
+            if ident in remap:
+                return remap[ident]
+            return _ref(S, ident) if ident in S.cards or ident in S.notes else ident
+        return _REF.sub(sub, text)
+
+    out = {"remap": remap, "cards": [], "notes": [], "cut": [], "skipped": [n.id for n in named if n.handoff]}
+    t_items, s_items = [], []
+    for c in moved:
+        new = remap[c.id]
+        meta, lost = dict(c.meta, id=new), []
+        for k in ("depends", "relates"):
+            meta[k] = [remap[r] for r in getattr(c, k) if r in mset]
+            lost += [(k, r) for r in getattr(c, k) if r not in mset]
+        it = Item(T.card_path(new), meta, carry(c.body))
+        it.add_note(f"Moved from {_ref(S, c.id)} on {date}." + (
+            " Its links to cards that stayed there became this note (links do not resolve across backlogs): "
+            + "; ".join(f"{k} {_ref(S, r)}" for k, r in lost) + "." if lost else ""))
+        out["cut"] += [(c.id, k, r) for k, r in lost]
+        out["cards"].append((c, it))
+        t_items.append(it)
+        stub = Item(c.path, {"id": c.id, "title": c.title, "kind": c.kind, "priority": c.priority, "status": "moved",
+                             "created": c.created, "done": date},
+                    join_sections([("Description", f"Moved to {_ref(T, new)} on {date}: `{_show_cmd(T, new)}`.")]))
+        S.cards[c.id] = stub
+        s_items.append(stub)
+    for o in S.cards.values():
+        if o.id in mset:
+            continue
+        hits = [(k, r) for k in ("depends", "relates") for r in getattr(o, k) if r in mset]
+        if not hits:
+            continue
+        for k in ("depends", "relates"):
+            o.meta[k] = [r for r in getattr(o, k) if r not in mset]
+        o.add_note(f"On {date} cards it links to moved to {_bname(T)}, so those links became this note (links do not "
+                   "resolve across backlogs): " + "; ".join(f"{k} {_ref(T, remap[r])} (was {r})" for k, r in hits)
+                   + ".")
+        out["cut"] += [(o.id, k, r) for k, r in hits]
+        s_items.append(o)
+    for n in notes:
+        new = remap[n.id]
+        stays = [r for r in n.cards if r not in mset]
+        it = Item(T.note_path(new), dict(n.meta, id=new, cards=[remap[r] for r in n.cards if r in mset]),
+                  carry(n.body))
+        it.body = (it.body + "\n\n" if it.body else "") + f"Copied from {_ref(S, n.id)} on {date} with its cards" + (
+            f"; it also names cards that stayed there: {', '.join(_ref(S, r) for r in stays)}." if stays else ".")
+        n.body = (n.body + "\n\n" if n.body else "") + f"Copied to {_ref(T, new)} on {date} with the cards that moved."
+        if not stays:
+            n.meta["pinned"] = False       # what it is about lives in T now; the copy keeps the pin
+        out["notes"].append((n, it, stays))
+        t_items.append(it)
+        s_items.append(n)
+    out["save"] = [(it, NOTE_FIELDS if it in notes or it in [n for _, n, _ in out["notes"]] else CARD_FIELDS)
+                   for it in t_items + s_items]
+    return out
+
+
+def cmd_move(a):
+    import copy
+    S = _load(a)
+    T = Backlog(move_target(a.to))
+    if _same(S.root, T.root):
+        raise TodoError(f"--to {a.to} is the backlog the cards are in ({S.root})")
+    S.key, T.key = backlog_key(S.root), backlog_key(T.root)
+    if a.date and not DATE_RE.fullmatch(a.date):
+        raise TodoError(f"--date {a.date!r} is not YYYY-MM-DD")
+    problems = []
+    for i in dict.fromkeys(a.ids):
+        if i in S.notes:
+            problems.append(f"{i} is an annotation: annotations move with the cards they name")
+        elif i not in S.cards:
+            problems.append(f"no card {i} in {S.root}")
+        elif S.cards[i].status == "moved":
+            problems.append(f"{i} was already moved (`{HOST.name} show {i}` says where)")
+    kinds = sorted({S.cards[i].kind for i in a.ids if i in S.cards})
+    for k in kinds:
+        if k not in T.kinds:
+            name = S.kinds.get(k, {}).get("name", "what it is")
+            add = HOST.init_kind_cmd(T.key, T.root, k, name)
+            problems.append(f"kind {k} is not in {_bname(T)}'s {SETTINGS}: `{add}` adds it")
+    for p in sorted({S.cards[i].priority for i in a.ids if i in S.cards} - set(T.priorities), key=str):
+        problems.append(f"priority {p!r} is not one of {_bname(T)}'s {sorted(T.priorities)}")
+    if problems:
+        raise TodoError("\n".join(problems))
+    before_s, before_t = set(S.check()), set(T.check())
+    was_next = any(S.cards[i].next and S.cards[i].open for i in a.ids)
+    old_open = {i: c.open for i, c in S.cards.items()}       # before the stubs replace the moved cards
+    plan = plan_move(S, T, a.ids, a.date or today(), renumber=a.renumber)
+    new_cards, new_notes = [it for _, it in plan["cards"]], [it for _, it, _ in plan["notes"]]
+    taken = [it.path for it in new_cards + new_notes if os.path.exists(it.path)]
+    if taken:
+        raise TodoError("these files are in the way (cards or notes the backlog could not read?): " + ", ".join(taken))
+    T2 = copy.copy(T)
+    T2.cards = {**T.cards, **{it.id: it for it in new_cards}}
+    T2.notes = {**T.notes, **{it.id: it for it in new_notes}}
+    new_problems = [f"{_bname(S)}: {p}" for p in S.check() if p not in before_s]
+    new_problems += [f"{_bname(T)}: {p}" for p in T2.check() if p not in before_t]
+    if new_problems:
+        raise TodoError("the move would leave these problems, so nothing was written:\n" + "\n".join(new_problems))
+
+    print(f"from {_bname(S)} ({S.root})\n  to {_bname(T)} ({T.root})")
+    print(P("cards:", "bold"))
+    for old, it in plan["cards"]:
+        print(f"  {old.id:<7} -> {it.id:<7} {_clip(it.title, WIDTH - 22)}")
+    if plan["notes"]:
+        print(P("annotations, copied (each old one gets a line saying where its copy is):", "bold"))
+        for old, it, stays in plan["notes"]:
+            print(f"  {old.id:<7} -> {it.id:<7} {_clip(it.title, WIDTH - 22)}")
+            if stays:
+                print(P(_clip(f"{'':20s}also names cards that stay: {', '.join(stays)}", WIDTH), "dim"))
+    if plan["skipped"]:
+        print(f"handoffs stay where they were written: {', '.join(plan['skipped'])}")
+    if plan["cut"]:
+        remap, by_card = plan["remap"], {}
+        for ident, k, r in plan["cut"]:
+            target = f"{r} -> {remap[r]}" if r in remap else r
+            unblocks = k == "depends" and old_open.get(r)
+            by_card.setdefault(ident, []).append(f"{k} {target}" + (" (open: no longer blocks it)" if unblocks else ""))
+        print(P("links cut, each now a note on its card (links do not resolve across backlogs):", "bold"))
+        for ident, links in by_card.items():
+            who = f"{ident} -> {remap[ident]}" if ident in remap else f"{ident} (stays)"
+            print(f"  {who:<17} {'; '.join(links)}")
+    print(f"left in {_bname(S)}: each moved card as a stub (status moved) naming its new id, so references to the old "
+          "ids still lead somewhere")
+    if was_next and not any(c.next and c.open for c in S.cards.values()):
+        print(f"warning: no card in {_bname(S)} is marked next any more (`{HOST.name} edit ID --next` marks one)")
+    if a.dry_run:
+        print(f"\n{len(plan['cards'])} card(s), {len(plan['notes'])} annotation(s) (dry run: nothing written)")
+        return
+    for it, order in plan["save"]:
+        it.save(order)
+    print(f"\n{len(plan['cards'])} card(s), {len(plan['notes'])} annotation(s) moved, and `{HOST.name} check` finds nothing "
+          "new in either backlog. Commit each backlog in its own repository, each commit naming the other's subject.")
+
+
+# --- todo brief -----------------------------------------------------------------------------------------------------
+
+BRIEF_HOURS = 24        # a recorded write set counts as a working agent's for this long, while its card is open
+# A document named in a card's text, maybe with a section: `INTIMACY.md 8`, `CONFIG.md 9`, `ASSET3D.md 7.1b`
+_DOC_REF = re.compile(r"(?<![\w/.-])((?:[\w.-]+/)*[\w.-]+\.md)(?:,? (?:sections? )?(\d+(?:\.\d+)*[a-z]?(?:-\d+(?:\.\d+)*)?)\b)?")
+_PATH_REF = re.compile(r"`([\w.-]+(?:/[\w.-]+)+/?)`")
+
+
+def _norm_path(p, base):
+    """A write-set path as the brief and the overlap check use it: relative to the owner's folder, / separators."""
+    a = os.path.abspath(os.path.join(base, p))
+    rel = os.path.relpath(a, base) if os.path.commonpath([a, os.path.abspath(base)]) == os.path.abspath(base) else a
+    return rel.replace("\\", "/") + ("/" if p.endswith(("/", "\\")) and not rel.endswith("/") else "")
+
+
+def paths_overlap(a, b):
+    """Whether two write-set entries can name one file: equal, one a folder holding the other, or a glob matching."""
+    a, b = a.rstrip("/"), b.rstrip("/")
+    return (a == b or a.startswith(b + "/") or b.startswith(a + "/") or fnmatch.fnmatch(a, b)
+            or fnmatch.fnmatch(b, a))
+
+
+def _find_file(name, base):
+    """Every file called `name` under `base` (the folders HOST.skip_dir names skipped), as paths relative to it."""
+    out = []
+    for d, dirs, files in os.walk(base):
+        dirs[:] = sorted(x for x in dirs if not HOST.skip_dir(x))
+        if name in files:
+            out.append(os.path.relpath(os.path.join(d, name), base).replace("\\", "/"))
+    return out
+
+
+def card_references(c, base, extra=()):
+    """[(reference, why)]: what a card points an agent at, each once and in order: the --read ones, the host's own
+    documents as it names them (HOST.docs_cmd, HOST.doc_ref), other Markdown documents and backticked paths found
+    under `base`, then the card's files. Named, never copied: the agent reads each section itself."""
+    out, seen, paths = [], set(), set()
+
+    def add(ref, why, path=None, sec=None):
+        """ref: a command or path (shown as code), sec: a section of it, path: the file it is, for the dedupe."""
+        shown = f"`{ref}`" + (f" section {sec}" if sec else "")
+        named = {os.path.basename(p) for p in paths}
+        if not sec and path and (path in paths or os.path.basename(path) in named):
+            return                      # a file already listed (with a section, or by its full path)
+        if shown not in seen:
+            seen.add(shown)
+            paths.add(path or ref)
+            out.append((shown, why))
+    for r in extra:
+        add(r, "given")
+    text = c.title + "\n" + c.body
+    for m in HOST.docs_cmd.finditer(text) if HOST.docs_cmd else ():
+        add(m.group(0), "the card names it")
+    for m in _DOC_REF.finditer(text):
+        name, sec = m.group(1), m.group(2)
+        ref = HOST.doc_ref(name, sec)
+        if ref:
+            add(ref, "the card names it")
+            continue
+        hits = [name] if os.path.isfile(os.path.join(base, name)) else [] if "/" in name else _find_file(name, base)
+        where = hits[0] if len(hits) == 1 else name
+        why = "the card names it" if len(hits) == 1 else (
+            f"the card names it; not found under {base}" if not hits else f"the card names it; several: {', '.join(hits)}")
+        add(where, why, path=where, sec=sec)
+    for m in _PATH_REF.finditer(text):
+        if os.path.exists(os.path.join(base, m.group(1))):
+            add(m.group(1), "the card names it")
+    for f in c.files:
+        add(f, "the card's files", path=f)
+    return out
+
+
+def _briefs_file():
+    return os.path.join(HOST.state_dir(), "briefs.json")
+
+
+def record_brief(B, card, writes, now=None):
+    """Record that `card` was briefed with `writes` (replacing its earlier brief) and give the overlaps with the
+    write sets of the backlog's other open cards briefed in the last BRIEF_HOURS: [(other card, its path, ours)]."""
+    now = now or datetime.datetime.now()
+    path = _briefs_file()
+    try:
+        with open(path, encoding="utf-8") as f:
+            entries = json.load(f).get("briefs", [])
+    except (OSError, ValueError):
+        entries = []
+    fresh = []
+    for e in entries:
+        try:
+            age = now - datetime.datetime.fromisoformat(e["time"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if age > datetime.timedelta(hours=BRIEF_HOURS):
+            continue
+        mine = _same(e.get("backlog", ""), B.root) if e.get("backlog") else False
+        if mine and (e.get("card") == card or e.get("card") not in B.cards or not B.cards[e["card"]].open):
+            continue                    # replaced by this brief, or its card is closed: its agent is done
+        fresh.append(e)
+    clashes = [(e["card"], theirs, ours) for e in fresh if _same(e["backlog"], B.root)
+               for theirs in e.get("writes", []) for ours in writes if paths_overlap(theirs, ours)]
+    fresh.append({"backlog": B.root, "card": card, "writes": writes, "time": now.isoformat(timespec="seconds")})
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        json.dump({"briefs": fresh}, f, indent=1)
+    return clashes
+
+
+GENERIC_RULES = """\
+No agent brief was found ({path}), so these are the rules:
+
+- Write only the files of your write set, and the new files it needs. A change you need in another file: describe it
+  in your report (the file, where, the exact text); the coordinator applies it.
+- Never commit, stage or stash.
+- Before you report, run the repository's validation (its CLAUDE.md says which) and read the results.
+
+Your final report (your last message): the files you created and changed; what you built, in plain terms; the exact
+edits needed in files you don't own; what the validation said; anything uncertain or untested."""
+
+
+def render_brief(B, c, writes, refs, owner_key, owner_dir):
+    """The prompt for an agent starting on card `c`: who it works for, its write set, what to read, the card in full
+    (handoffs left out: they are the coordinator's), then the agent brief, or the generic rules without one."""
+    where = f"{B.name or owner_key or 'the'} backlog" if not owner_key else f"{owner_key}'s backlog"
+    out = [f"# Task: {c.id} {c.title}", "",
+           f"You are an agent starting on one card of {where}, in `{owner_dir}`. The coordinator that started you owns "
+           "the plan, the shared files, the backlog and the commits. Read this whole prompt before you begin.", "",
+           "## Your write set", ""]
+    if writes:
+        out += ["Only these (paths relative to the folder above), and the new files they need:", ""]
+        out += [f"- `{w}`" for w in writes]
+        out += ["", "Everything else is read-only to you, the backlog included."]
+    else:
+        out.append("(None given yet: ask the coordinator for yours before you write anything.)")
+    if refs:
+        out += ["", "## Read first", ""]
+        out += [f"- {r}" + ("" if why in ("given", "the card names it") else f" ({why})") for r, why in refs]
+        out += ["", HOST.read_hint]
+    handoffs = {n.id for n in B.notes.values() if n.handoff}
+    out += ["", "## The card", "", _demote(show_card(B, c, skip_notes=handoffs).strip("\n"), 1)]
+    brief = os.path.join(owner_dir, *HOST.brief_file.split("/"))
+    if os.path.isfile(brief):
+        with open(brief, encoding="utf-8-sig") as f:
+            lines = [ln for ln in f.read().replace("\r\n", "\n").split("\n")
+                     if not ln.startswith(HOST.brief_skip)]
+        while lines and not lines[0].startswith("## "):
+            lines.pop(0)                # the title, and the opening that speaks to the coordinator
+        out += ["", f"## The agent brief ({HOST.brief_file})", "", _demote("\n".join(lines).strip("\n"), 1)]
+    else:
+        out += ["", "## Rules", "", GENERIC_RULES.format(path=brief)]
+    return "\n".join(out) + "\n"
+
+
+def cmd_brief(a):
+    B = _load(a)
+    if a.id not in B.cards:
+        B.get(a.id)
+        raise TodoError(f"{a.id} is an annotation: brief a card")
+    c = B.cards[a.id]
+    if not c.open:
+        print(f"{HOST.name} brief: {c.id} is {c.status}", file=sys.stderr)
+    key, owner = backlog_owner(B.root)
+    writes = list(dict.fromkeys(_norm_path(w, owner) for w in a.writes))
+    refs = card_references(c, owner, a.read)
+    print(render_brief(B, c, writes, refs, key, owner), end="")
+    if not writes:
+        print(f"{HOST.name} brief: no --writes: the prompt asks the agent to get its write set from you first "
+              "(nothing recorded)", file=sys.stderr)
+        return
+    if a.no_record:
+        return
+    for other, theirs, ours in record_brief(B, c.id, writes):
+        print(f"{HOST.name} brief: warning: {ours} overlaps {theirs}, in the write set briefed for {other} (open) within "
+              f"{BRIEF_HOURS} h: parallel agents need disjoint write sets (if {other}'s agent has finished, ignore "
+              "this)", file=sys.stderr)
+
+
+# --- import ---------------------------------------------------------------------------------------------------------
+
+CARD_HEAD = re.compile(r"^### (~~)?([A-Z][A-Za-z]*-\d+)\b\s*(.*)$")
+INDEX_DONE = re.compile(r"^\|\s*~~([A-Z][A-Za-z]*-\d+)~~")
+TRAILING_PAREN = re.compile(r"\s*\(([^()]*\d{4}-\d{2}-\d{2}[^()]*)\)\s*$")
+
+
+def _blocks(body):
+    out = []
+    for ln in body.split("\n"):
+        new = ln.startswith("- ") or ln.startswith("#") or (ln and not ln.startswith(" ") and out and out[-1][-1] == "")
+        if new or not out:
+            out.append([ln])
+        else:
+            out[-1].append(ln)
+    return out
+
+
+def _bullet_text(block, label):
+    first = block[0][len(f"- **{label}:**"):].strip()
+    rest = [ln[2:] if ln.startswith("  ") else ln for ln in block[1:]]
+    return "\n".join([first] + rest).strip("\n")
+
+
+def parse_markdown(text, default_date):
+    """(cards, annotations, kinds) from a Markdown backlog. cards: [{meta, body}], annotations: [{meta, body}]."""
+    lines = text.replace("\r\n", "\n").split("\n")
+    segs, cur, buf = [], ("pre", ""), []
+    for ln in lines:
+        m = CARD_HEAD.match(ln)
+        g = None if m else re.match(r"^## (.+?)\s*$", ln)
+        if m or g:
+            segs.append((cur, buf))
+            cur, buf = (("card", (m.group(2), m.group(3), bool(m.group(1)))) if m else ("group", g.group(1))), []
+        else:
+            buf.append(ln)
+    segs.append((cur, buf))
+
+    def clean(b):
+        t = "\n".join(b).strip("\n")
+        return re.sub(r"(\n\s*---\s*)+$", "", t).strip("\n")
+
+    index_done, kinds, notes, front = set(), {}, [], []
+    for (kind, val), b in segs:
+        if kind == "group" and val.lower().startswith("quick index"):
+            index_done |= {INDEX_DONE.match(ln).group(1) for ln in b if INDEX_DONE.match(ln)}
+    cards, group = [], None
+    for (kind, val), b in segs:
+        body = clean(b)
+        if kind == "pre":
+            if body:
+                front.append(body)
+        elif kind == "group":
+            group = val
+            km = re.match(r"^([A-Z][A-Za-z]*): (.+)$", val)
+            if km:
+                kinds[km.group(1)] = {"name": re.sub(r"\s*\(.*\)$", "", km.group(2)).strip()}
+            if val.lower().startswith("quick index"):
+                front.append(f"## {val}\n\n{body}")
+            elif body:
+                pinned = val.lower().startswith("status")
+                d = DATE_RE.search(val)
+                notes.append({"meta": {"title": (val if pinned else f"From the old backlog: {val}"),
+                                       "created": d.group(0) if d else default_date, "pinned": pinned}, "body": body})
+        else:
+            ident, head, struck = val
+            cards.append(_card(ident, head, struck or ident in index_done, body, default_date, group))
+    if front:
+        notes.insert(0, {"meta": {"title": "From the old backlog: its preamble and quick index", "created": default_date,
+                                  "pinned": False, "handoff": False}, "body": "\n\n".join(front)})
+    ids = {c["meta"]["id"] for c in cards}
+    for c in cards:
+        me = c["meta"]["id"]
+        mentioned = set(re.findall(r"\b([A-Z][A-Za-z]*-\d+)\b", c.pop("text")))
+        c["meta"]["depends"] = [d for d in c["meta"]["depends"] if d in ids and d != me]
+        c["meta"]["relates"] = sorted((mentioned & ids) - {me} - set(c["meta"]["depends"]),
+                                      key=lambda i: (i.split("-")[0], int(i.split("-")[1])))
+    for k in {c["meta"]["kind"] for c in cards} - set(kinds):
+        kinds[k] = {"name": k}
+    for v in kinds.values():
+        if "user" in v["name"].lower() or "person" in v["name"].lower():
+            v["agent"] = False
+    return cards, notes, kinds
+
+
+def _card(ident, head, done, body, default_date, group):
+    head = head.replace("~~", "").strip()
+    paren = None
+    m = TRAILING_PAREN.search(head)
+    if m:
+        paren, head = m.group(1), head[:m.start()].strip()
+    pdates = DATE_RE.findall(paren or "")
+    bdates = DATE_RE.findall(body)
+    done = done or bool(paren and re.match(r"^\s*done\b", paren))
+    if paren and not re.match(r"^\s*done\b", paren) and pdates:
+        created = pdates[0]
+    else:                 # a done card's heading gives the done date: it was made by the earliest date it mentions
+        created = min(pdates + bdates) if pdates + bdates else default_date
+    done_date = (pdates[0] if pdates and paren and re.match(r"^\s*done\b", paren) else created) if done else ""
+    blocks, size, depends, size_text, accept, files = _blocks(body), "", [], "", "", []
+    keep = []
+    for b in blocks:
+        first = b[0]
+        if first.startswith("- **Size:**") and not size_text:
+            size_text = _bullet_text(b, "Size")
+            sm = re.match(r"^([SML](?:\s*[–-]\s*[SML])?)\b", size_text)
+            size = sm.group(1).replace(" ", "") if sm else ""
+            dm = re.search(r"\*\*Depends on:\*\*(.*)", size_text, re.S)
+            # "nothing; H-7 first because ..." names cards that help, not cards that block: relates, not depends
+            hard = dm and not re.match(r"^\s*(nothing|none|no\b|[–-]\s)", dm.group(1), re.I)
+            depends = re.findall(r"\b([A-Z][A-Za-z]*-\d+)\b", dm.group(1)) if hard else []
+            continue
+        if first.startswith("- **Done when:**") and not accept:
+            accept = _bullet_text(b, "Done when")
+            continue
+        if first.startswith(("- **Start here:**", "- **Related:**")):
+            for tok in re.findall(r"`([^`\s]+)`", "\n".join(b)):
+                tok = tok.rstrip(".,;:")
+                if "/" in tok or re.search(r"\.(py|md|toml|txt|yml|glb|asset|gui)$", tok):
+                    files.append(tok)
+        keep.append(b)
+    desc = "\n".join("\n".join(b) for b in keep).strip("\n")
+    notes = [f"Imported {today()} from the Markdown backlog" + (f" (section: {group})" if group else "") + "."]
+    if paren:
+        notes.append(f"Heading note, as written: ({paren})")
+    if size_text:
+        notes.append(f"Size and dependencies, as written: {size_text}")
+    meta = {"id": ident, "title": head, "kind": ident.split("-")[0], "priority": 3,
+            "status": "done" if done else "open", "created": created, "done": done_date, "next": False,
+            "size": size, "depends": depends, "relates": [], "files": list(dict.fromkeys(files))}
+    pairs = [("Description", desc or "(none in the old backlog)")]
+    if accept:
+        pairs.append(("Acceptance criteria", accept))
+    pairs.append(("Notes", "\n\n".join(notes)))
+    return {"meta": meta, "body": join_sections(pairs), "text": head + "\n" + body}
+
+
+def cmd_import(a):
+    root = find_root(a.dir)
+    B = Backlog(root)
+    with open(a.file, encoding="utf-8-sig") as f:
+        cards, notes, kinds = parse_markdown(f.read(), a.date or today())
+    clash = [c["meta"]["id"] for c in cards if c["meta"]["id"] in B.cards]
+    if clash and not a.replace:
+        raise TodoError(f"already in the backlog: {', '.join(clash)} (--replace overwrites them)")
+    new_kinds = {k: v for k, v in kinds.items() if k not in B.kinds}
+    if a.dry_run:
+        for c in cards:
+            m = c["meta"]
+            print(f"{m['id']:<7} {m['status']:6s} {m['created']}  {m['size']:<6}{_clip(m['title'], 80)}")
+        print(f"\n{len(cards)} card(s), {len(notes)} annotation(s); new kinds: "
+              + (", ".join(f"{k} ({v['name']})" for k, v in new_kinds.items()) or "none") + " (dry run: nothing written)")
+        return
+    B.kinds.update(new_kinds)
+    B.save_settings()
+    for c in cards:
+        Item(B.card_path(c["meta"]["id"]), c["meta"], c["body"]).save(CARD_FIELDS)
+    n0 = max([int(NOTE_RE.match(i).group(1)) for i in B.notes if NOTE_RE.match(i)], default=0)
+    for i, n in enumerate(notes, n0 + 1):
+        meta = {"id": f"N-{i}", "author": "", "cards": [], **n["meta"]}
+        Item(B.note_path(f"N-{i}"), meta, n["body"]).save(NOTE_FIELDS)
+    print(f"imported {len(cards)} card(s) and {len(notes)} annotation(s) into {root}"
+          + (f"; new kinds {', '.join(new_kinds)}" if new_kinds else "")
+          + f"\nthen: set priorities and next markers (`{HOST.name} edit ID --priority N --next`), and `{HOST.name} check`")
+
+
+# --- the command line -----------------------------------------------------------------------------------------------
+
+class HelpFormatter(argparse.RawDescriptionHelpFormatter):
+    """Every command's -h: descriptions printed as written (they are wrapped at 118 columns by hand), options
+    wrapped at the same width whatever the terminal, so the help reads the same in a console and in an agent's log."""
+
+    def __init__(self, prog, **kw):
+        kw.setdefault("width", WIDTH)
+        kw.setdefault("max_help_position", 32)
+        super().__init__(prog, **kw)
+
+
+def build(prog=None):
+    prog = prog or HOST.prog
+    epilog = HOST.epilog
+    color_env, format_env = HOST.env_color[0], HOST.env_format[0]
+
+    def sub_parser(name, help_, desc=None):
+        p = sub.add_parser(name, help=help_, description=textwrap.fill((desc or help_)[0].upper() + (desc or help_)[1:],
+                                                                       WIDTH),
+                           epilog=epilog, formatter_class=HelpFormatter)
+        p.add_argument("--dir", metavar="PATH", help="the backlog folder (default: found as below)")
+        if name in ("pick", "next", "show", "list", "notes"):
+            p.add_argument("--color", choices=COLORS, default=None,
+                           help="colour: auto (the default: only on a terminal, unless NO_COLOR is set), always, "
+                                f"never; ${color_env} sets the default")
+            p.add_argument("--format", choices=FORMATS, default=None,
+                           help="table (the default), wide (titles never clipped), markdown (to paste), json (for "
+                                f"scripts: each card's fields, body and path); ${format_env} sets the default")
+        return p
+
+    description = DESCRIPTION.format(n=HOST.name, to=f"{HOST.to_metavar:<4}"[:4], color=color_env, format=format_env,
+                                     which=HOST.which, doc=HOST.doc)
+    ap = argparse.ArgumentParser(prog=prog, description=description, epilog=epilog, formatter_class=HelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True, metavar="<command>")
+
+    p = sub_parser("pick", "the card to do now: highest priority, oldest first, not blocked, an agent's kind",
+                   "Print the card to work on now: the open card with the most urgent priority (1 first), oldest first "
+                   "among equals, leaving out cards blocked by an open dependency and kinds for a person (agent = false "
+                   "in todo.toml); then the next few. Its related cards and annotations are printed with it.")
+    p.add_argument("--kind", nargs="+", metavar="K", help="only these kinds")
+    p.add_argument("-n", type=int, default=1, metavar="N", help="list the top N, one line each, instead of the card")
+    p.add_argument("--brief", action="store_true", help="the card's fields, first paragraph and criteria only")
+    p.add_argument("--blocked", action="store_true", help="include cards blocked by an open dependency")
+    p.add_argument("--any-kind", action="store_true", help="include kinds for a person (agent = false)")
+    p.set_defaults(func=cmd_pick)
+
+    p = sub_parser("next", "start a session: the last handoff, then the cards marked do-this-next",
+                   f"How a session starts: the last session's handoff (the newest pinned one `{HOST.name} handoff` wrote), then "
+                   "the cards it marked do-this-next, most urgent first (one line each; the card in full when there is "
+                   "one, or with --show), then the other pinned annotations and those naming the cards.")
+    p.add_argument("--show", action="store_true", help="print every marked card in full")
+    p.add_argument("--brief", action="store_true", help="with --show: fields, first paragraph and criteria only")
+    p.set_defaults(func=cmd_next)
+
+    p = sub_parser("show", "a card (or annotation), its related cards and the annotations naming it")
+    p.add_argument("ids", nargs="+", metavar="ID", help="card ids (H-19) or annotation ids (N-1)")
+    p.add_argument("--brief", action="store_true", help="fields, first paragraph and criteria only")
+    p.set_defaults(func=cmd_show)
+
+    p = sub_parser("list", "one line per card (default: the open ones), by priority, then oldest first")
+    p.add_argument("--all", action="store_true", help="every card, done, dropped and moved too")
+    p.add_argument("--status", choices=[*STATUSES, "any"], help="only this status (default open)")
+    p.add_argument("--kind", nargs="+", metavar="K", help="only these kinds")
+    p.add_argument("--max-priority", type=int, metavar="N", help="only priority N or more urgent")
+    p.add_argument("--next", action="store_true", help="only cards marked do-this-next")
+    p.add_argument("--file", nargs="+", metavar="GLOB", help="only cards whose files match (a glob or a substring)")
+    p.add_argument("--relates", metavar="ID", help="only cards linked to ID, either way")
+    p.add_argument("--grep", metavar="REGEX", help="only cards whose title or text matches (a Python regex, "
+                                                     "case-insensitive; `a|b`, or grep's `a\\|b`)")
+    p.add_argument("--sort", choices=["priority", "date", "id"], default="priority",
+                   help="priority (then oldest; the default), date (oldest first), or id")
+    p.set_defaults(func=cmd_list)
+
+    p = sub_parser("new", "write a card with the next free id of its kind, or many cards from a TOML file",
+                   "Write a card with the next free id of its kind. --from-file FILE writes many at once: [[card]] "
+                   "tables with the fields below, a local key each, and depends/relates naming another card's key in "
+                   "the file or an existing id; the whole file is checked first (nothing is written on any problem), "
+                   f"then each key is printed with its new id. Format: {HOST.doc} 5.1.")
+    p.add_argument("kind", nargs="?", metavar="KIND", help="the kind (a key of todo.toml [kinds]; the id prefix)")
+    p.add_argument("title", nargs="?", metavar="TITLE", help="one line")
+    p.add_argument("--from-file", metavar="FILE",
+                   help="write every [[card]] of this TOML file instead (- reads stdin); no KIND, TITLE or card options")
+    p.add_argument("--dry-run", action="store_true", help="print what would be written (ids included); write nothing")
+    p.add_argument("--priority", type=int, metavar="N", help="1 (now) to 5 (someday); default todo.toml default_priority")
+    p.add_argument("--size", default="", help="S, M, L, S-M, ... (how much work)")
+    p.add_argument("--description", metavar="TEXT", help="what, why, where to start")
+    p.add_argument("--accept", action="append", default=[], metavar="TEXT", help="an acceptance criterion (repeatable)")
+    p.add_argument("--depends", nargs="+", default=[], metavar="ID", help="cards that must be done first")
+    p.add_argument("--relates", nargs="+", default=[], metavar="ID", help="related cards")
+    p.add_argument("--files", nargs="+", default=[], metavar="PATH", help="relevant files")
+    p.add_argument("--note", metavar="TEXT", help="additional notes")
+    p.add_argument("--next", action="store_true", help="mark it do-this-next")
+    p.add_argument("--date", metavar="YYYY-MM-DD", help="the created date (default today)")
+    p.set_defaults(func=cmd_new)
+
+    p = sub_parser("done", "close a card: status done, the date, a note on how it was verified")
+    p.add_argument("id", metavar="ID")
+    p.add_argument("--note", metavar="TEXT", help="how it was verified, or what was left (appended to Notes)")
+    p.add_argument("--drop", action="store_true", help="dropped (not done): it will not be done")
+    p.add_argument("--date", metavar="YYYY-MM-DD", help="default today")
+    p.set_defaults(func=cmd_done)
+
+    p = sub_parser("edit", "change a card's or annotation's fields, append a note, replace a section, or open it",
+                   "Change a card's or annotation's fields, append a note, replace a section, or open it. Several IDs "
+                   f"get the same change (`{HOST.name} edit H-3 H-7 --no-next` unmarks both); every ID and change is checked "
+                   "before anything is written, and each card changed prints one line.")
+    p.add_argument("ids", nargs="+", metavar="ID")
+    p.add_argument("--title")
+    p.add_argument("--priority", type=int, metavar="N")
+    p.add_argument("--status", choices=STATUSES)
+    p.add_argument("--next", action=argparse.BooleanOptionalAction, default=None, help="mark (or --no-next unmark)")
+    p.add_argument("--pin", action=argparse.BooleanOptionalAction, default=None, help="annotations: pin or unpin")
+    p.add_argument("--set", action="append", default=[], metavar="KEY=VALUE",
+                   help="any field (a TOML literal, else text): --set size=M --set 'files=[\"a.py\"]'")
+    p.add_argument("--add", action="append", default=[], metavar="KEY=VALUE", help="append to a list field: --add relates=H-5")
+    p.add_argument("--remove", action="append", default=[], metavar="KEY=VALUE", help="remove from a list field")
+    p.add_argument("--section", nargs=2, action="append", default=[], metavar=("NAME", "TEXT"),
+                   help="replace (or add) a section, repeatable: --section 'Acceptance criteria' '- ...' (TEXT - reads "
+                        "stdin)")
+    p.add_argument("--append-note", metavar="TEXT", help="append to Notes (an annotation: to its text); - reads stdin")
+    p.add_argument("--editor", action="store_true", help="open the file in $VISUAL / $EDITOR (notepad on Windows)")
+    p.set_defaults(func=cmd_edit)
+
+    p = sub_parser("annotate", "leave an annotation over cards: how they interact, where to start, what to watch",
+                   "Write an annotation (notes/N-<n>.md): a note left for whoever comes next, over a set of cards "
+                   "(or none): how they interact, which to start with, what to watch for. `show` and `next` print it "
+                   "with the cards it names; --pin shows it with every `next` (a status or focus note).")
+    p.add_argument("ids", nargs="*", metavar="ID", help="the cards it is about")
+    p.add_argument("--title", required=True)
+    p.add_argument("--note", metavar="TEXT", help="the text (Markdown); - reads stdin")
+    p.add_argument("--author", metavar="WHO", help="who left it (a session, a model, a person)")
+    p.add_argument("--pin", action="store_true", help=f"show it with every `{HOST.name} next`")
+    p.add_argument("--date", metavar="YYYY-MM-DD", help="default today")
+    p.set_defaults(func=cmd_annotate)
+
+    p = sub_parser("handoff", "end a session: a pinned, annotated handoff for the next agent",
+                   "How a session ends: write a handoff for the next agent, an annotation (notes/N-<n>.md) pinned so "
+                   f"`{HOST.name} next` prints it first; the previous handoff is unpinned (kept as history). Its text has the "
+                   "sections Done this session, State, Next and Watch out (`--template` prints them to fill). --next "
+                   "sets the do-this-next markers to exactly these cards. Commit it with the session's work.")
+    p.add_argument("ids", nargs="*", metavar="ID", help="cards the handoff is about (beside the --next ones)")
+    p.add_argument("--note", metavar="TEXT", help="the handoff (Markdown with the sections above); - reads stdin")
+    p.add_argument("--next", nargs="+", default=[], metavar="ID",
+                   help="mark exactly these cards do-this-next (others unmarked); omit to leave the markers")
+    p.add_argument("--title", help="default: Handoff <date>")
+    p.add_argument("--author", metavar="WHO", help="the session: a model name, a person")
+    p.add_argument("--date", metavar="YYYY-MM-DD", help="default today")
+    p.add_argument("--force", action="store_true", help="write it even if a section is missing")
+    p.add_argument("--template", action="store_true", help="print the sections to fill, and write nothing")
+    p.add_argument("--last", action="store_true", help="print the last handoff, and write nothing")
+    p.set_defaults(func=cmd_handoff)
+
+    # move: not new --from-file (that writes cards into one backlog and cannot leave stubs or rewrite the links in the
+    # one they leave), not edit (one backlog, ids fixed), not import (Markdown in): carrying cards between backlogs
+    # gives them new ids and rewrites both sides, so it is its own subcommand.
+    p = sub_parser("move", "carry cards to another backlog: new ids there, links rewritten, a stub left behind",
+                   "Carry cards to another backlog (a project split, a card filed in the wrong one): each keeps its id "
+                   "when that is free there (so old references stay true), else gets the next free id of its kind "
+                   "(--renumber: always); depends and relates between moved cards follow them, links that "
+                   "would cross the two backlogs become a note on the card (as KEY:ID), and ids in the cards' text are "
+                   "rewritten the same way. Annotations naming moved cards are copied with them (handoffs stay); "
+                   "each moved card leaves a stub (status moved) naming its new id. Everything is checked first: "
+                   f"nothing is written if the move would leave either backlog failing `{HOST.name} check`.")
+    p.add_argument("ids", nargs="+", metavar="ID", help="the cards to move (from the backlog found as below)")
+    p.add_argument("--to", required=True, metavar=HOST.to_metavar, help=HOST.to_help)
+    p.add_argument("--dry-run", action="store_true", help="print the old -> new ids and what changes; write nothing")
+    p.add_argument("--renumber", action="store_true",
+                   help="give every card the next free id of its kind there (default: keep its id when it is free)")
+    p.add_argument("--date", metavar="YYYY-MM-DD", help="the date in the notes and stubs (default today)")
+    p.set_defaults(func=cmd_move)
+
+    # brief: not show (show prints a card for a reader; brief composes the prompt for another agent from the card, the
+    # repository's agent brief, a write set and the references the card cites, and records the write set to warn when two
+    # agents' overlap), not an option of show (it records state and takes options show has no use for).
+    p = sub_parser("brief", "a card as the prompt for an agent you start: its write set, what to read, the agent brief",
+                   "Print the prompt for an agent starting on a card: its write set (--writes), what to read first "
+                   "(the documents and sections the card names, as commands and paths, never copied), the card in "
+                   "full with its related cards and annotations (handoffs left out), then the repository's agent "
+                   f"brief ({HOST.brief_file}: paths, what it may write, validation, the report). The write set is "
+                   f"recorded on this machine ({HOST.home_name}/briefs.json); a warning on stderr names any other open card "
+                   "briefed in the last 24 hours whose write set overlaps, since parallel agents need disjoint ones.")
+    p.add_argument("id", metavar="ID", help="the card")
+    p.add_argument("--writes", nargs="+", default=[], metavar="PATH",
+                   help="the files (or folders, or globs) the agent may write, relative to the folder the backlog "
+                        "belongs to (the one above it)")
+    p.add_argument("--read", nargs="+", default=[], metavar="REF",
+                   help="more to read first: a file, a file and section, a command that prints a document")
+    p.add_argument("--no-record", action="store_true", help="print the prompt only: record no write set, warn of none")
+    p.set_defaults(func=cmd_brief)
+
+    p = sub_parser("notes", "list the annotations, pinned first (or those naming a card)")
+    p.add_argument("id", nargs="?", metavar="ID", help="only those naming this card")
+    p.add_argument("--full", action="store_true", help="print their text too")
+    p.set_defaults(func=cmd_notes)
+
+    p = sub_parser("check", "every card and annotation well formed, ids unique, links resolve (exit 1 if not)")
+    p.set_defaults(func=cmd_check)
+
+    p = sub_parser("init", "make a backlog (todo.toml and notes/), or add kinds to one",
+                   "Make a backlog: the folder (--dir, else where one is looked for, below, else ./todo) with todo.toml and "
+                   "notes/. Run again with --kind to add kinds to an existing one.")
+    p.add_argument("--name", help="the backlog's name (default: the folder above it)")
+    p.add_argument("--kind", action="append", default=[], metavar="K=NAME",
+                   help="a kind and what it is: --kind T=\"engineering\" (repeatable)")
+    p.add_argument("--user-kind", action="append", default=[], metavar="K",
+                   help="a kind for a person, never offered by `pick` (repeatable)")
+    p.set_defaults(func=cmd_init)
+
+    p = sub_parser("import", "convert a Markdown backlog of `### ID Title` cards into cards",
+                   "Convert a Markdown backlog into cards: every `### ID Title` section becomes a card (its text kept "
+                   "as the Description; a `- **Done when:**` bullet becomes Acceptance criteria; `- **Size:** ... "
+                   "**Depends on:**` gives size and depends; struck-through ids, here or in a quick index, are done; "
+                   "other ids mentioned become relates). `## K: name` headings name the kinds; a `## Status` section "
+                   "becomes a pinned annotation; other text becomes annotations. Priorities start at 3.")
+    p.add_argument("file", metavar="FILE", help="the Markdown file")
+    p.add_argument("--date", metavar="YYYY-MM-DD", help="created date for cards that mention none (default today)")
+    p.add_argument("--replace", action="store_true", help="overwrite cards that already exist")
+    p.add_argument("--dry-run", action="store_true", help="list what would be written; write nothing")
+    p.set_defaults(func=cmd_import)
+    return ap
+
+
+def utf8_stdout():
+    """Print UTF-8 whatever the console's code page (Windows consoles default to a legacy one)."""
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
+
+
+def main(argv=None, prog=None):
+    prog = prog or HOST.prog
+    ap = build(prog)
+    a = ap.parse_args(argv)
+    utf8_stdout()
+    global P, FMT
+    P, FMT = Painter(), "table"
+    if hasattr(a, "format"):
+        for names, val, allowed in ((HOST.env_format, a.format, FORMATS), (HOST.env_color, a.color, COLORS)):
+            env, got = _env(names)
+            if val is None and got not in ("", *allowed):
+                ap.error(f"${env} is {got!r}: one of {', '.join(allowed)}")
+        FMT = a.format or _env(HOST.env_format)[1] or "table"
+        on = FMT in ("table", "wide") and color_wanted(a.color or _env(HOST.env_color)[1] or "auto")
+        if on:
+            _windows_ansi()
+        P = Painter(on)
+    try:
+        rc = a.func(a)
+        return 0 if rc is None else rc
+    except (TodoError, *HOST.errors) as e:
+        print(f"{prog}: {e}", file=sys.stderr)
+        return 2
+
+
+def run():
+    """The `agenda` command (and `python -m agenda`): --version, else main()."""
+    if sys.argv[1:2] == ["--version"]:
+        from agenda import __version__
+        print(f"agenda {__version__} ({os.path.dirname(os.path.abspath(__file__))}; Python {sys.version.split()[0]})")
+        return 0
+    return main()
+
+
+if __name__ == "__main__":
+    sys.exit(run())
