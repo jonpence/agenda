@@ -65,7 +65,8 @@ Notes, so it reads in a text editor and diffs in git. No database. Priority 1 is
 Reading it: pick, next, show, list and notes take --color auto|always|never (auto: colour only on a terminal, NO_COLOR
 unset) and --format table|wide|markdown|json; ${color} and ${format} set the defaults.
 
-{which} Details: {doc}.
+{which}
+Details: {doc}.
 """
 
 
@@ -1965,7 +1966,7 @@ def build(prog=None):
                                 f"scripts: each card's fields, body and path); ${format_env} sets the default")
         return p
 
-    description = DESCRIPTION.format(n=HOST.name, to=f"{HOST.to_metavar:<4}"[:4], color=color_env, format=format_env,
+    description = DESCRIPTION.format(n=HOST.name, to=HOST.to_metavar.split("|")[0], color=color_env, format=format_env,
                                      which=HOST.which, doc=HOST.doc)
     ap = argparse.ArgumentParser(prog=prog, description=description, epilog=epilog, formatter_class=HelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True, metavar="<command>")
