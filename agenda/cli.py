@@ -17,14 +17,16 @@ import re
 import subprocess
 import sys
 import textwrap
+import time
 import tomllib
 
 FENCE = "+++"
 SETTINGS = "todo.toml"
-CARD_FIELDS = ["id", "title", "kind", "priority", "status", "created", "done", "next", "size", "depends", "relates",
-               "files"]
+CARD_FIELDS = ["id", "title", "kind", "priority", "status", "created", "started", "done", "next", "size", "depends",
+               "relates", "files"]
 NOTE_FIELDS = ["id", "title", "created", "author", "cards", "pinned", "handoff"]
-STATUSES = ("open", "done", "dropped", "moved")    # moved: a stub naming where `todo move` put the card
+# active: someone is working on it (not closed: it still blocks what depends on it); moved: a stub `move` left
+STATUSES = ("open", "active", "done", "dropped", "moved")
 SECTIONS = ("Description", "Acceptance criteria", "Notes")
 DEFAULT_PRIORITIES = {1: "now", 2: "soon", 3: "normal", 4: "later", 5: "someday"}
 ID_RE = re.compile(r"^([A-Z][A-Za-z]*)-(\d+)$")
@@ -68,6 +70,9 @@ unset) and --format table|wide|markdown|json; ${color} and ${format} set the def
 Writing it: wherever an option takes TEXT (a description, a note, a section, a handoff), `-` reads it from stdin and
 the path of an existing file reads that file; both as UTF-8, whatever the console's code page.
 
+Who works on what: `{n} pick --claim` takes the card it picks (status active in its file, and a claim on this machine
+that every worktree of the repository sees), so two agents never pick one card; `{n} done` ends it.
+
 {which}
 Details: {doc}.
 """
@@ -82,7 +87,8 @@ class Host:
     doc = "TASKS.md"                      # how messages name the manual (agenda's README says where it is)
     env_backlog = ("AGENDA_BACKLOG",)     # environment variables, the first that is set wins: the backlog folder,
     env_color = ("AGENDA_COLOR",)         # the default --color,
-    env_format = ("AGENDA_FORMAT",)       # the default --format
+    env_format = ("AGENDA_FORMAT",)       # the default --format,
+    env_who = ("AGENDA_WHO",)             # the default --who: the name a claim carries
     home_name = "AGENDA_HOME"             # how help names state_dir()
     errors = ()                           # the host's exception types that are usage or setup errors (exit 2)
     which = ("Which backlog: --dir PATH; else $AGENDA_BACKLOG; else, walking up from the current folder, the first "
@@ -125,7 +131,7 @@ class Host:
         return f'{self.prog} init --dir "{root}" --kind {kind}="{name}"'
 
     def state_dir(self):
-        """The folder for what belongs to this machine and to no repository (briefs.json)."""
+        """The folder for what belongs to this machine and to no repository (claims.json)."""
         env = os.environ.get("AGENDA_HOME")
         if env:
             return os.path.abspath(env)
@@ -241,19 +247,20 @@ class Item:
         meta = self.__dict__.get("meta")
         if meta is None:
             raise AttributeError(k)
-        defaults = {"title": "", "kind": "", "priority": 3, "status": "open", "created": "", "done": "",
-                    "next": False, "size": "", "depends": [], "relates": [], "files": [], "author": "", "cards": [],
+        defaults = {"title": "", "kind": "", "priority": 3, "status": "open", "created": "", "started": "",
+                    "done": "", "next": False, "size": "", "depends": [], "relates": [], "files": [], "author": "", "cards": [],
                     "pinned": False, "handoff": False}
         if k == "id":
             return meta.get("id", os.path.splitext(os.path.basename(self.path))[0])
         if k in defaults:
             v = meta.get(k, defaults[k])
-            return str(v) if k in ("created", "done") and v else v
+            return str(v) if k in ("created", "started", "done") and v else v
         raise AttributeError(k)
 
     @property
     def open(self):
-        return self.status == "open"
+        """Not closed: open, or active (someone is on it)."""
+        return self.status in ("open", "active")
 
     def section(self, name):
         return dict(split_sections(self.body)).get(name, "")
@@ -295,6 +302,7 @@ class Backlog:
                             '(file = "docs/AGENT_BRIEF.md")')
         self.key = ""          # the key naming it, when a command needs one (move: backlog_key)
         self.cards, self.notes, self.problems = {}, {}, []
+        self._checkout = self._claims = None      # found when asked for: checkout_of(), live_claims()
         for p in sorted(glob.glob(os.path.join(self.root, "*.md"))):
             if not ID_RE.match(os.path.splitext(os.path.basename(p))[0]):
                 continue          # a README.md or the like beside the cards
@@ -395,13 +403,15 @@ class Backlog:
                 out.append(f"{where}: priority {c.priority!r} is not one of {sorted(self.priorities)}")
             if c.status not in STATUSES:
                 out.append(f"{where}: status {c.status!r} is not one of {', '.join(STATUSES)}")
-            for k in ("created", "done"):
+            for k in ("created", "started", "done"):
                 if c.meta.get(k) and not DATE_RE.fullmatch(str(c.meta[k])):
                     out.append(f"{where}: {k} {c.meta[k]!r} is not YYYY-MM-DD")
             if not c.created:
                 out.append(f"{where}: no created date")
-            if c.status != "open" and not c.done:
+            if c.status in STATUSES and not c.open and not c.done:
                 out.append(f"{where}: {c.status} but no done date")
+            if c.status == "active" and not c.started:
+                out.append(f"{where}: active but no started date")
             for k in ("depends", "relates"):
                 for r in getattr(c, k):
                     if r not in self.cards:
@@ -579,7 +589,8 @@ def _clip(s, n):
 
 
 def _marks(B, c):
-    mark = {"done": "x", "dropped": "-", "moved": ">"}.get(c.status) or ("*" if c.next else " ")
+    mark = {"done": "x", "dropped": "-", "moved": ">"}.get(c.status) or ("~" if taken(B, c) else "*" if c.next
+                                                                         else " ")
     return mark + ("b" if c.open and B.blocked(c) else " ")
 
 
@@ -590,7 +601,7 @@ def one_line(B, c):
     if not P.on:
         return head + title
     shut = not c.open
-    m0 = {"*": P("*", "cyan", "bold"), "x": P("x", "green"), "-": P("-", "dim"), ">": P(">", "dim")}.get(mark[0], mark[0])
+    m0 = {"*": P("*", "cyan", "bold"), "~": P("~", "yellow", "bold"), "x": P("x", "green"), "-": P("-", "dim"), ">": P(">", "dim")}.get(mark[0], mark[0])
     m1 = P("b", "magenta") if mark[1] == "b" else mark[1]
     created = c.created or "?"
     return (P.pad(c.id, 7, "dim" if shut else "bold") + m0 + m1 + " "
@@ -605,6 +616,8 @@ def fields_line(B, c):
     if c.size:
         bits.append(f"size {c.size}")
     bits.append(f"created {c.created or '?'}")
+    if c.started:
+        bits.append(f"started {c.started}")
     if c.done:
         bits.append(f"done {c.done}")
     if c.next:
@@ -649,6 +662,10 @@ def show_card(B, c, brief=False, skip_notes=()):
         out.append(_label(f"relates to: {', '.join(c.relates)}"))
     if c.files:
         out.append(_label(f"files: {', '.join(c.files)}"))
+    for e in live_claims(B):
+        if e["card"] == c.id:
+            out.append(_label(f"claimed: {claim_desc(B, e)}"
+                              + (f"; writes: {', '.join(e['writes'])}" if e.get("writes") else "")))
     out.append(_label(f"file: {c.path}"))
     out.append("")
     if brief:
@@ -683,8 +700,12 @@ def show_card(B, c, brief=False, skip_notes=()):
 # --- the other formats: json (for scripts) and markdown (to paste) ------------------------------------------------------
 
 def card_json(B, c):
-    """A card as JSON: its front-matter fields (as in the card file, defaults filled), body, path and blockers."""
-    return {**{k: getattr(c, k) for k in CARD_FIELDS}, "blocked_by": B.blocked(c), "path": c.path, "body": c.body}
+    """A card as JSON: its front-matter fields (as in the card file, defaults filled), body, path, blockers and
+    the live claims on it (this machine's)."""
+    claims = [{k: e.get(k, "") for k in ("name", "where", "who", "time", "writes")}
+              for e in live_claims(B) if e["card"] == c.id]
+    return {**{k: getattr(c, k) for k in CARD_FIELDS}, "blocked_by": B.blocked(c), "claims": claims, "path": c.path,
+            "body": c.body}
 
 
 def note_json(n):
@@ -756,7 +777,7 @@ def cmd_list(a):
     B = _load(a)
     cs = list(B.cards.values())
     if not a.all:
-        cs = [c for c in cs if c.status == (a.status or "open")] if a.status != "any" else cs
+        cs = [c for c in cs if (c.status == a.status if a.status else c.open)] if a.status != "any" else cs
     if a.kind:
         cs = [c for c in cs if c.kind in a.kind]
     if a.max_priority:
@@ -780,8 +801,9 @@ def cmd_list(a):
         print(md_table(B, cs))
         return
     moved = ", > moved" if any(c.status == "moved" for c in cs) else ""
+    active = "~ active, " if any(taken(B, c) for c in cs) else ""
     print(P(f"{'id':<7}{'':2s} {'P':2s}  {'created':10s}  {'size':<6}title", "dim")
-          + P(f"        (* next, b blocked, x done, - dropped{moved})", "dim"))
+          + P(f"        (* next, {active}b blocked, x done, - dropped{moved})", "dim"))
     for c in cs:
         print(one_line(B, c))
     print(P(f"\n{len(cs)} card(s); {sum(c.open for c in B.cards.values())} open of {len(B.cards)} in {B.root}", "dim"))
@@ -793,11 +815,29 @@ def cmd_pick(a):
     skipped_user = [c for c in cs if not B.agent_kind(c.kind)] if not a.any_kind else []
     cs = [c for c in cs if c not in skipped_user]
     blocked = [c for c in cs if B.blocked(c)] if not a.blocked else []
-    cs = sorted((c for c in cs if c not in blocked), key=B.sort_key)
+    cs = [c for c in cs if c not in blocked]
+    active = [c for c in cs if taken(B, c)] if not a.active else []
+    cs = sorted((c for c in cs if c not in active), key=B.sort_key)
+    claimed = None
+    if a.claim:
+        if a.n > 1:
+            raise TodoError("--claim takes the one card picked: not with -n")
+        with _Claims() as entries:           # under the lock nobody else claims: look again, then take the first
+            B._claims = None
+            late = [c for c in cs if taken(B, c)] if not a.active else []
+            active, cs = active + late, [c for c in cs if c not in late]
+            if cs:
+                claimed = cs[0]
+                mark_active(B, claimed)
+                claim(B, claimed.id, who=_who(a), entries=entries)
+    left_active = (f"{len(active)} active ({'; '.join(taken_desc(B, c) for c in active[:3])}"
+                   f"{'; ...' if len(active) > 3 else ''}; --active includes them)") if active else ""
     if FMT == "json":
         return print_json([card_json(B, c) for c in cs[:max(1, a.n)]])
     if not cs:
         print("nothing to pick: no open, unblocked card" + (" of those kinds" if a.kind else ""))
+        if left_active:
+            print(P("\nleft out: " + left_active, "dim"))
         return 0
     if FMT == "markdown":
         print(md_table(B, cs[:a.n]) if a.n > 1 else md_card(B, cs[0], brief=a.brief))
@@ -811,11 +851,16 @@ def cmd_pick(a):
             print("\n" + P("then:", "bold"))
             for c in cs[1:5]:
                 print("  " + one_line(B, c))
+    if claimed:
+        print(f"\nclaimed: {claimed.id} is active, yours until `{HOST.name} done {claimed.id}` "
+              f"(`{HOST.name} edit {claimed.id} --status open` gives it back)")
     left = []
     if skipped_user:
         left.append(f"{len(skipped_user)} for a person (kinds with agent = false; --any-kind includes them)")
     if blocked:
         left.append(f"{len(blocked)} blocked by open dependencies (--blocked includes them)")
+    if left_active:
+        left.append(left_active)
     if left:
         print(P("\nleft out: " + "; ".join(left), "dim"))
 
@@ -1195,6 +1240,7 @@ def cmd_done(a):
     c.meta.update(status="dropped" if a.drop else "done", done=date, next=False)
     c.add_note(f"{'Dropped' if a.drop else 'Done'} {date}" + (f": {note}" if note else "."))
     c.save(CARD_FIELDS)
+    release(B, c.id)
     print(f"{c.id} {c.meta['status']} {date}")
     waiting = [o for o in B.cards.values() if a.id in o.depends and o.open and not B.blocked(o)]
     if waiting:
@@ -1230,6 +1276,11 @@ def cmd_edit(a):
     for it, (order, changed) in plans:
         it.save(order)
         print(f"{it.id}: {', '.join(dict.fromkeys(changed))} updated ({it.path})")
+    for it, _ in plans if a.status else ():
+        if it.id in B.cards and a.status == "active":
+            claim(B, it.id, who=_who(a))         # keeps the write set of a claim it refreshes
+        elif it.id in B.cards:
+            release(B, it.id)
 
 
 def _edit(B, it, a):
@@ -1247,10 +1298,14 @@ def _edit(B, it, a):
         changed.append("priority")
     if a.status:
         it.meta["status"] = a.status
-        if a.status != "open" and not it.meta.get("done"):
-            it.meta["done"] = today()
-        if a.status == "open":
+        if a.status in ("open", "active"):
             it.meta.pop("done", None)
+        elif not it.meta.get("done"):
+            it.meta["done"] = today()
+        if a.status == "active" and not it.meta.get("started"):
+            it.meta["started"] = today()
+        if a.status == "open":
+            it.meta.pop("started", None)
         changed.append("status")
     if a.next is not None:
         it.meta["next"] = a.next
@@ -1644,9 +1699,190 @@ def cmd_move(a):
           "new in either backlog. Commit each backlog in its own repository, each commit naming the other's subject.")
 
 
+# --- claims: who is working on what, on this machine ----------------------------------------------------------------
+# A card someone works on says so twice. In its file: status active and a started date, which git carries to other
+# machines and people. On this machine: a claim in claims.json (the card, where and by whom it was made, when, its
+# write set), which every worktree and checkout of the repository sees at once, before anything is merged.
+
+CLAIM_HOURS = 24        # a claim counts as a working agent's for this long after it was made or refreshed
+
+
+def _claims_file():
+    return os.path.join(HOST.state_dir(), "claims.json")
+
+
+def _git(folder, *args):
+    try:
+        r = subprocess.run(["git", "-C", folder, *args], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return r.stdout.strip() if r.returncode == 0 and r.stdout.strip() else None
+
+
+def checkout_of(B):
+    """(repo, where) for backlog B, found once: `repo` names the backlog on this machine whichever worktree it is
+    read from (the repository's common git folder and the backlog's path in the checkout; outside git, the backlog's
+    folder), `where` is this checkout's top folder (outside git, the folder above the backlog)."""
+    if B._checkout is None:
+        top = _git(B.root, "rev-parse", "--show-toplevel")
+        common = _git(B.root, "rev-parse", "--git-common-dir") if top else None
+        if top and common:
+            top = os.path.realpath(top)
+            common = os.path.normcase(os.path.realpath(os.path.join(B.root, common))).replace("\\", "/")
+            rel = os.path.relpath(os.path.realpath(B.root), top).replace("\\", "/")
+            B._checkout = (f"{common}|{rel}", top)
+        else:
+            B._checkout = (os.path.normcase(os.path.realpath(B.root)).replace("\\", "/"), os.path.dirname(B.root))
+    return B._checkout
+
+
+def _age(e):
+    try:
+        return datetime.datetime.now() - datetime.datetime.fromisoformat(e["time"])
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def _read_claims():
+    """The machine's claims that have not lapsed (every repository's)."""
+    try:
+        with open(_claims_file(), encoding="utf-8") as f:
+            entries = json.load(f).get("claims", [])
+    except (OSError, ValueError, AttributeError):
+        return []
+    limit = datetime.timedelta(hours=CLAIM_HOURS)
+    return [e for e in entries if isinstance(e, dict) and e.get("card") and _age(e) is not None and _age(e) <= limit]
+
+
+class _Claims:
+    """The machine's claims, locked for a change: `with _Claims() as entries:` gives the list, and what it holds on
+    leaving is written back. The lock is a file beside claims.json, held for the length of the block."""
+
+    def __enter__(self):
+        self.path = _claims_file()
+        self.lock = self.path + ".lock"
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        deadline = time.monotonic() + 10
+        while True:
+            try:
+                os.close(os.open(self.lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+                break
+            except OSError:
+                try:
+                    if time.time() - os.path.getmtime(self.lock) > 30:      # left by a run that died
+                        os.remove(self.lock)
+                        continue
+                except OSError:
+                    pass
+                if time.monotonic() > deadline:
+                    raise TodoError(f"{self.lock} is held by another run: try again (delete it if nothing is "
+                                    "running)") from None
+                time.sleep(0.05)
+        self.entries = _read_claims()
+        return self.entries
+
+    def __exit__(self, exc_type, *_):
+        try:
+            if exc_type is None:
+                with open(self.path + ".tmp", "w", encoding="utf-8", newline="\n") as f:
+                    json.dump({"claims": self.entries}, f, indent=1)
+                os.replace(self.path + ".tmp", self.path)
+        finally:
+            try:
+                os.remove(self.lock)
+            except OSError:
+                pass
+
+
+def _live_here(B, e):
+    c = B.cards.get(e.get("card"))
+    return c is not None and c.open
+
+
+def live_claims(B):
+    """The live claims on backlog B's cards, from every worktree of its repository on this machine (read once)."""
+    if B._claims is None:
+        entries = _read_claims()
+        repo = checkout_of(B)[0] if entries else ""
+        B._claims = [e for e in entries if e.get("repo") == repo and _live_here(B, e)]
+    return B._claims
+
+
+def taken(B, c):
+    """Whether someone is working on the card: its file says active, or a live claim on this machine does."""
+    return c.open and (c.status == "active" or any(e["card"] == c.id for e in live_claims(B)))
+
+
+def claim_desc(B, e):
+    """A claim in words: `as wp-b, here, by a model, 2 h ago` (here: made in this checkout; else its folder)."""
+    hours = int((_age(e) or datetime.timedelta()).total_seconds() // 3600)
+    here = e.get("where") and _same(e["where"], checkout_of(B)[1])
+    bits = [f"as {e['name']}" if e.get("name") else "", "here" if here else f"in {e.get('where') or '?'}",
+            f"by {e['who']}" if e.get("who") else "", f"{hours} h ago" if hours else "under 1 h ago"]
+    return ", ".join(b for b in bits if b)
+
+
+def taken_desc(B, c):
+    es = [e for e in live_claims(B) if e["card"] == c.id]
+    return f"{c.id} " + ("; ".join(claim_desc(B, e) for e in es) if es else f"since {c.started or '?'}")
+
+
+def _who(a):
+    return getattr(a, "who", None) or _env(HOST.env_who)[1]
+
+
+def mark_active(B, c):
+    """Write status active (and started) to an open card's file; False when it is not plainly open."""
+    if c.status != "open":
+        return False
+    c.meta["status"] = "active"
+    c.meta["started"] = c.started or today()
+    c.save(CARD_FIELDS)
+    return True
+
+
+def claim(B, card, name="", writes=None, who="", entries=None):
+    """Record a claim on `card` (replacing the card's claim of the same name; writes None keeps that one's write set)
+    and give its overlaps with the repository's other live claims, the card's other work packages included:
+    [(their claim, their path, ours)]. `entries`: the list of a _Claims block already open."""
+    repo, where = checkout_of(B)
+
+    def run(es):
+        old = next((e for e in es if e.get("repo") == repo and e.get("card") == card and e.get("name", "") == name),
+                   None)
+        if old:
+            es.remove(old)
+        ws = list(writes) if writes is not None else list((old or {}).get("writes", []))
+        clashes = [(e, theirs, ours) for e in es if e.get("repo") == repo and _live_here(B, e)
+                   for theirs in e.get("writes", []) for ours in ws if paths_overlap(theirs, ours)]
+        es.append({"repo": repo, "card": card, "name": name, "where": where, "who": who or (old or {}).get("who", ""),
+                   "writes": ws, "time": datetime.datetime.now().isoformat(timespec="seconds")})
+        return clashes
+    if entries is not None:
+        out = run(entries)
+    else:
+        with _Claims() as es:
+            out = run(es)
+    B._claims = None
+    return out
+
+
+def release(B, card, names=None):
+    """Take the card's claims (or those named) off the record: their agents are done. Gives the names removed."""
+    if not any(e.get("card") == card for e in _read_claims()):
+        return []
+    repo = checkout_of(B)[0]
+    with _Claims() as es:
+        gone = [e for e in es if e.get("repo") == repo and e.get("card") == card
+                and (names is None or e.get("name", "") in names)]
+        for e in gone:
+            es.remove(e)
+    B._claims = None
+    return [e.get("name", "") for e in gone]
+
+
 # --- todo brief -----------------------------------------------------------------------------------------------------
 
-BRIEF_HOURS = 24        # a recorded write set counts as a working agent's for this long, while its card is open
 # A document named in a card's text, maybe with a section: `INTIMACY.md 8`, `CONFIG.md 9`, `ASSET3D.md 7.1b`
 _DOC_REF = re.compile(r"(?<![\w/.-])((?:[\w.-]+/)*[\w.-]+\.md)(?:,? (?:sections? )?(\d+(?:\.\d+)*[a-z]?(?:-\d+(?:\.\d+)*)?)\b)?")
 _PATH_REF = re.compile(r"`([\w.-]+(?:/[\w.-]+)+/?)`")
@@ -1716,41 +1952,6 @@ def card_references(c, base, extra=()):
     return out
 
 
-def _briefs_file():
-    return os.path.join(HOST.state_dir(), "briefs.json")
-
-
-def record_brief(B, card, writes, now=None):
-    """Record that `card` was briefed with `writes` (replacing its earlier brief) and give the overlaps with the
-    write sets of the backlog's other open cards briefed in the last BRIEF_HOURS: [(other card, its path, ours)]."""
-    now = now or datetime.datetime.now()
-    path = _briefs_file()
-    try:
-        with open(path, encoding="utf-8") as f:
-            entries = json.load(f).get("briefs", [])
-    except (OSError, ValueError):
-        entries = []
-    fresh = []
-    for e in entries:
-        try:
-            age = now - datetime.datetime.fromisoformat(e["time"])
-        except (KeyError, TypeError, ValueError):
-            continue
-        if age > datetime.timedelta(hours=BRIEF_HOURS):
-            continue
-        mine = _same(e.get("backlog", ""), B.root) if e.get("backlog") else False
-        if mine and (e.get("card") == card or e.get("card") not in B.cards or not B.cards[e["card"]].open):
-            continue                    # replaced by this brief, or its card is closed: its agent is done
-        fresh.append(e)
-    clashes = [(e["card"], theirs, ours) for e in fresh if _same(e["backlog"], B.root)
-               for theirs in e.get("writes", []) for ours in writes if paths_overlap(theirs, ours)]
-    fresh.append({"backlog": B.root, "card": card, "writes": writes, "time": now.isoformat(timespec="seconds")})
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w", encoding="utf-8", newline="\n") as f:
-        json.dump({"briefs": fresh}, f, indent=1)
-    return clashes
-
-
 GENERIC_RULES = """\
 No agent brief was found ({path}), so these are the rules:
 
@@ -1806,6 +2007,16 @@ def cmd_brief(a):
         B.get(a.id)
         raise TodoError(f"{a.id} is an annotation: brief a card")
     c = B.cards[a.id]
+    if a.finish is not None:
+        have = sorted(e.get("name", "") for e in live_claims(B) if e["card"] == c.id)
+        missing = [n for n in a.finish if n not in have]
+        if missing or not have:
+            raise TodoError(f"{c.id} has no live claim" + (f" named {', '.join(missing)}" if missing else "")
+                            + (f" (it has: {', '.join(n or '(unnamed)' for n in have)})" if have else ""))
+        gone = release(B, c.id, a.finish or None)
+        print(f"{c.id}: finished {len(gone)} claim(s)" + (f" ({', '.join(n or 'unnamed' for n in gone)})")
+              + f"; the card is still {c.status}" + (f" (`{HOST.name} done {c.id}` closes it)" if c.open else ""))
+        return
     if not c.open:
         print(f"{HOST.name} brief: {c.id} is {c.status}", file=sys.stderr)
     key, owner = backlog_owner(B.root)
@@ -1819,10 +2030,13 @@ def cmd_brief(a):
         return
     if a.no_record:
         return
-    for other, theirs, ours in record_brief(B, c.id, writes):
-        print(f"{HOST.name} brief: warning: {ours} overlaps {theirs}, in the write set briefed for {other} (open) within "
-              f"{BRIEF_HOURS} h: parallel agents need disjoint write sets (if {other}'s agent has finished, ignore "
-              "this)", file=sys.stderr)
+    if mark_active(B, c):
+        print(f"{HOST.name} brief: {c.id} is now active (its card file changed; `{HOST.name} done {c.id}` closes it, "
+              f"`{HOST.name} brief {c.id} --finish` ends this claim alone)", file=sys.stderr)
+    for e, theirs, ours in claim(B, c.id, a.name or "", writes, _who(a)):
+        print(f"{HOST.name} brief: warning: {ours} overlaps {theirs}, in the write set briefed for {e['card']} "
+              f"({claim_desc(B, e)}): parallel agents need disjoint write sets (`{HOST.name} brief {e['card']} --finish` "
+              "when that agent is done)", file=sys.stderr)
 
 
 # --- import ---------------------------------------------------------------------------------------------------------
@@ -2030,12 +2244,19 @@ def build(prog=None):
     p = sub_parser("pick", "the card to do now: highest priority, oldest first, not blocked, an agent's kind",
                    "Print the card to work on now: the open card with the most urgent priority (1 first), oldest first "
                    "among equals, leaving out cards blocked by an open dependency and kinds for a person (agent = false "
-                   "in todo.toml); then the next few. Its related cards and annotations are printed with it.")
+                   "in todo.toml) and cards someone is working on (active, or claimed on this machine); then the next "
+                   "few. Its related cards and annotations are printed with it. --claim takes the card: its file "
+                   "says status active, and a claim is recorded on this machine under a lock, so of two agents "
+                   "picking at once only one gets a card.")
     p.add_argument("--kind", nargs="+", metavar="K", help="only these kinds")
     p.add_argument("-n", type=int, default=1, metavar="N", help="list the top N, one line each, instead of the card")
     p.add_argument("--brief", action="store_true", help="the card's fields, first paragraph and criteria only")
     p.add_argument("--blocked", action="store_true", help="include cards blocked by an open dependency")
     p.add_argument("--any-kind", action="store_true", help="include kinds for a person (agent = false)")
+    p.add_argument("--active", action="store_true", help="include cards someone is working on")
+    p.add_argument("--claim", action="store_true",
+                   help="take the card picked: mark it active and record a claim on this machine")
+    p.add_argument("--who", metavar="NAME", help=f"with --claim: who takes it (default ${HOST.env_who[0]})")
     p.set_defaults(func=cmd_pick)
 
     p = sub_parser("next", "start a session: the last handoff, then the cards marked do-this-next",
@@ -2053,7 +2274,7 @@ def build(prog=None):
 
     p = sub_parser("list", "one line per card (default: the open ones), by priority, then oldest first")
     p.add_argument("--all", action="store_true", help="every card, done, dropped and moved too")
-    p.add_argument("--status", choices=[*STATUSES, "any"], help="only this status (default open)")
+    p.add_argument("--status", choices=[*STATUSES, "any"], help="only this status (default: open and active)")
     p.add_argument("--kind", nargs="+", metavar="K", help="only these kinds")
     p.add_argument("--max-priority", type=int, metavar="N", help="only priority N or more urgent")
     p.add_argument("--next", action="store_true", help="only cards marked do-this-next")
@@ -2102,7 +2323,9 @@ def build(prog=None):
     p.add_argument("ids", nargs="+", metavar="ID")
     p.add_argument("--title")
     p.add_argument("--priority", type=int, metavar="N")
-    p.add_argument("--status", choices=STATUSES)
+    p.add_argument("--status", choices=STATUSES,
+                   help="active: someone is working on it (also recorded as a claim on this machine); open gives "
+                        "it back")
     p.add_argument("--next", action=argparse.BooleanOptionalAction, default=None, help="mark (or --no-next unmark)")
     p.add_argument("--pin", action=argparse.BooleanOptionalAction, default=None, help="annotations: pin or unpin")
     p.add_argument("--set", action="append", default=[], metavar="KEY=VALUE",
@@ -2173,15 +2396,24 @@ def build(prog=None):
                    "full with its related cards and annotations (handoffs left out), then the repository's agent "
                    f"brief (todo.toml's [brief] file, default {HOST.brief_file}: paths, what it may write, validation, the "
                    "report). The write set is "
-                   f"recorded on this machine ({HOST.home_name}/briefs.json); a warning on stderr names any other open card "
-                   "briefed in the last 24 hours whose write set overlaps, since parallel agents need disjoint ones.")
+                   f"recorded on this machine as a claim ({HOST.home_name}/claims.json) and the card becomes active; a warning "
+                   "on stderr names any live claim whose write set overlaps (another card's, or another work package "
+                   "of this card: --as), since parallel agents need disjoint ones. --finish ends claims.")
     p.add_argument("id", metavar="ID", help="the card")
     p.add_argument("--writes", nargs="+", default=[], metavar="PATH",
                    help="the files (or folders, or globs) the agent may write, relative to the folder the backlog "
                         "belongs to (the one above it)")
     p.add_argument("--read", nargs="+", default=[], metavar="REF",
                    help="more to read first: a file, a file and section, a command that prints a document")
-    p.add_argument("--no-record", action="store_true", help="print the prompt only: record no write set, warn of none")
+    p.add_argument("--no-record", action="store_true",
+                   help="print the prompt only: record no claim, change no card, warn of nothing")
+    p.add_argument("--as", dest="name", metavar="NAME",
+                   help="the work package this brief is: briefs of one card with different names are separate "
+                        "claims, compared with each other (without it, a brief replaces the card's unnamed one)")
+    p.add_argument("--finish", nargs="*", metavar="NAME",
+                   help="print no prompt: end the card's claims (or the named work packages'), so they stop warning; "
+                        "the card stays active until `done`")
+    p.add_argument("--who", metavar="NAME", help=f"who the agent is, on the claim (default ${HOST.env_who[0]})")
     HOST.brief_arguments(p)
     p.set_defaults(func=cmd_brief)
 

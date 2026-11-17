@@ -6,6 +6,7 @@
     "priority": 1,
     "status": "open",
     "created": "2026-01-02",
+    "started": "",
     "done": "",
     "next": true,
     "size": "S",
@@ -15,6 +16,7 @@
       "myproject/todo.py"
     ],
     "blocked_by": [],
+    "claims": [],
     "path": "<backlog>/T-1.md",
     "body": "## Description\n\nWhat: read the key on 2026-01-02.\n\n```\nkey = \"x\"\n```\n\nThen **check** it.\n\n## Acceptance criteria\n\n- the key is read\n- a bad key is an error\n\n## Notes"
   },
@@ -25,6 +27,7 @@
     "priority": 2,
     "status": "open",
     "created": "2026-01-01",
+    "started": "",
     "done": "",
     "next": false,
     "size": "",
@@ -32,6 +35,7 @@
     "relates": [],
     "files": [],
     "blocked_by": [],
+    "claims": [],
     "path": "<backlog>/U-1.md",
     "body": "## Description\n\n(to write: what, why, where to start)\n\n## Acceptance criteria\n\n(to write: when is it done)\n\n## Notes"
   },
@@ -42,6 +46,7 @@
     "priority": 3,
     "status": "open",
     "created": "2026-01-03",
+    "started": "",
     "done": "",
     "next": false,
     "size": "",
@@ -55,6 +60,7 @@
     "blocked_by": [
       "T-1"
     ],
+    "claims": [],
     "path": "<backlog>/T-2.md",
     "body": "## Description\n\nBuilds on T-1.\n\n## Acceptance criteria\n\n(to write: when is it done)\n\n## Notes"
   },
@@ -65,6 +71,7 @@
     "priority": 4,
     "status": "done",
     "created": "2025-12-01",
+    "started": "",
     "done": "2026-01-04",
     "next": false,
     "size": "",
@@ -72,6 +79,7 @@
     "relates": [],
     "files": [],
     "blocked_by": [],
+    "claims": [],
     "path": "<backlog>/T-3.md",
     "body": "## Description\n\n(to write: what, why, where to start)\n\n## Acceptance criteria\n\n(to write: when is it done)\n\n## Notes\n\nDone 2026-01-04: tested by hand"
   }

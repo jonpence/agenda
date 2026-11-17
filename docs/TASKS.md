@@ -4,7 +4,7 @@ How a repository keeps its task cards as files, and how `agenda` finds, sorts, p
 agent starts on the right task without reading the whole backlog.
 
 Contents: 1 For an agent starting a session · 2 The backlog · 3 A card · 4 Annotations · 5 Commands (5.1 many cards
-at once, 5.2 moving cards, 5.3 a card as an agent's prompt) · 6 Importing a Markdown backlog · 7 Finding the backlog
+at once, 5.2 moving cards, 5.3 a card as an agent's prompt, 5.4 who is working on what) · 6 Importing a Markdown backlog · 7 Finding the backlog
 · 8 Inside another program
 
 ---
@@ -90,8 +90,9 @@ id = "T-3"
 title = "One line"
 kind = "T"
 priority = 2
-status = "open"            # open | done | dropped | moved (a stub `agenda move` leaves, 5.2)
+status = "open"            # open | active (someone is on it, 5.4) | done | dropped | moved (a stub, 5.2)
 created = "2026-10-20"
+started = ""               # the date it became active
 done = ""                  # the date, once done or dropped
 next = true                # the do-this-next marker for an agent
 size = "M"                 # S, M, L, S-M, ...: how much work
@@ -130,18 +131,18 @@ is replaced (`agenda edit N-4 --no-pin`). Annotations are never deleted: they ar
 
 | Command | What |
 |---|---|
-| `pick [--kind K...] [-n N] [--brief] [--blocked] [--any-kind]` | The most urgent open card (priority 1 first), oldest first among equals, leaving out cards blocked by an open dependency and kinds with `agent = false`; printed in full with what follows it. `-n` lists the top N instead. |
+| `pick [--kind K...] [-n N] [--brief] [--blocked] [--any-kind] [--active] [--claim [--who NAME]]` | The most urgent open card (priority 1 first), oldest first among equals, leaving out cards blocked by an open dependency and kinds with `agent = false`; printed in full with what follows it. `-n` lists the top N instead. Cards someone is working on are left out too, and named in a last line (`--active` includes them). `--claim [--who NAME]` takes the card picked (5.4). |
 | `next [--show] [--brief]` | Start a session: the last handoff, then the cards marked next, most urgent first (the card itself when there is one), then the pinned annotations and those naming the cards. With more than five marked, it says so: the mark means "start here", so keep it on a few and unmark the rest (`edit ID... --no-next`; `pick` still finds them by priority). |
 | `show ID... [--brief]` | A card (or an annotation) in full, its related cards (depends, depended on, relates; both ways) and the annotations naming it; a handoff naming it is one line, its id, date and title, since it names every card of its session and would repeat under each (`show N-<n>` prints it). `--brief`: fields, the first paragraph, the criteria. |
-| `list [--all \| --status S] [--kind K...] [--max-priority N] [--next] [--file GLOB...] [--relates ID] [--grep REGEX] [--sort priority\|date\|id]` | One line per card: id, marks (`*` next, `b` blocked, `x` done, `-` dropped, `>` moved), priority, created, size, title. Default: open cards by priority, then oldest. |
+| `list [--all \| --status S] [--kind K...] [--max-priority N] [--next] [--file GLOB...] [--relates ID] [--grep REGEX] [--sort priority\|date\|id]` | One line per card: id, marks (`*` next, `~` active, `b` blocked, `x` done, `-` dropped, `>` moved), priority, created, size, title. Default: the cards not closed (open and active) by priority, then oldest. |
 | `new KIND TITLE [--priority N] [--size S] [--description TEXT] [--accept TEXT]... [--depends ID...] [--relates ID...] [--files PATH...] [--note TEXT] [--next] [--date D] [--dry-run]` | A card with the next free id of the kind. |
 | `new --from-file FILE [--dry-run]` | Many cards from a TOML file, linked by keys local to the file (5.1); `-` reads stdin. Checks the whole file first and writes nothing on any problem; prints each key with its new id. |
-| `done ID [--note TEXT] [--drop] [--date D]` | Status done (or dropped), the date, the marker cleared, a line in Notes; says which cards that unblocked, and warns when it closed the last card marked next (naming the card `pick` would suggest). |
-| `edit ID... [--title T] [--priority N] [--status S] [--next \| --no-next] [--pin \| --no-pin] [--set KEY=VALUE]... [--add KEY=VALUE]... [--remove KEY=VALUE]... [--section NAME TEXT] [--append-note TEXT] [--editor]` | Change a card or an annotation. Several IDs get the same change (`edit H-3 H-7 --no-next`), checked for every ID before anything is written; each card changed prints one line. `--set` takes a TOML literal (else text); `--add`/`--remove` edit list fields; TEXT may be `-` or a file (below; stdin is read once, for every ID); `--title` and `--editor` take one ID. |
+| `done ID [--note TEXT] [--drop] [--date D]` | Status done (or dropped), the date, the marker cleared, a line in Notes; says which cards that unblocked, and warns when it closed the last card marked next (naming the card `pick` would suggest). Ends every claim on the card (5.4). |
+| `edit ID... [--title T] [--priority N] [--status S] [--next \| --no-next] [--pin \| --no-pin] [--set KEY=VALUE]... [--add KEY=VALUE]... [--remove KEY=VALUE]... [--section NAME TEXT] [--append-note TEXT] [--editor]` | Change a card or an annotation. Several IDs get the same change (`edit H-3 H-7 --no-next`), checked for every ID before anything is written; each card changed prints one line. `--set` takes a TOML literal (else text); `--add`/`--remove` edit list fields; TEXT may be `-` or a file (below; stdin is read once, for every ID); `--title` and `--editor` take one ID. `--status active` takes a card and `--status open` gives it back (5.4). |
 | `annotate [ID...] --title T [--note TEXT] [--author WHO] [--pin] [--date D]` | Write an annotation over these cards (4). |
 | `handoff --note TEXT [ID...] [--next ID...] [--author WHO] [--title T] [--date D] [--force]` / `handoff --template` / `handoff --last` | End a session: a pinned handoff the next `agenda next` prints first (1); unpins the previous one; `--next` sets the markers. |
 | `move ID... --to KEY\|PATH [--dry-run] [--renumber] [--date D]` | Carry cards to another backlog: their ids kept where free (else new ones), links and annotations carried, a stub left behind (5.2). |
-| `brief ID [--writes PATH...] [--read REF...] [--no-record]` | The card as the prompt for an agent you start: its write set, what to read, the card, the agent brief; warns when write sets overlap (5.3). |
+| `brief ID [--writes PATH...] [--read REF...] [--as NAME] [--who NAME] [--no-record]` / `brief ID --finish [NAME...]` | The card as the prompt for an agent you start: its write set, what to read, the card, the agent brief (5.3). With `--writes` it records a claim and the card becomes active; it warns when write sets overlap, and `--finish` ends claims (5.4). |
 | `notes [ID] [--full]` | The annotations, pinned first, or those naming a card. |
 | `check` | Every card and annotation well formed: front matter parses, the id matches the file, kind and priority are known, dates are `YYYY-MM-DD`, closed cards have a done date, links name real cards. Exit 1 on a problem. |
 | `init [--name N] [--kind K=NAME]... [--user-kind K]...` | Make a backlog, or add kinds to one. |
@@ -178,7 +179,7 @@ non-ASCII character is already a `?` when it arrives.
 - `--format table|wide|markdown|json`. `table` is the default above. `wide` never clips a title. `markdown` prints
   lists as a table and cards and annotations as sections (their own headings nested under them), to paste into a
   document or an issue. `json` is for scripts: a card's front-matter fields as in its file (defaults filled), its
-  `body`, `path` and `blocked_by`; an annotation's fields, `body` and `path`; `next` gives `{"handoff", "next",
+  `body`, `path`, `blocked_by` and `claims` (the live ones, 5.4); an annotation's fields, `body` and `path`; `next` gives `{"handoff", "next",
   "annotations"}`, `pick` a list of the cards it would pick (`-n`). Neither markdown nor json is ever coloured.
 - Machine defaults without typing them (environment variables): `AGENDA_COLOR` and `AGENDA_FORMAT` (an option given wins).
 
@@ -280,14 +281,50 @@ agenda brief T-24 --writes src/encounter/ tests/test_encounter.py
 | `## The card` | the card as `show` prints it, its headings nested one level down: fields, text, related cards, the annotations naming it (handoffs left out: they are the coordinator's) |
 | `## The agent brief` | the repository's agent brief: the file `todo.toml` names (`[brief] file`, 2), else `tools/AGENT_BRIEF.md`; less its title and opening (everything before its first `## ` heading, which speaks to the coordinator): paths, what the agent may write, validation, the report format. Without one, a short generic set of the same rules |
 
-**Overlapping write sets.** Parallel agents must have disjoint write sets. Each brief with `--writes` is recorded on
-this machine (`AGENDA_HOME/briefs.json`, by default under `%LOCALAPPDATA%\agenda` or
-`~/.local/share/agenda`: the backlog, the card, the paths, the time); briefing a card again replaces its
-record. A warning on stderr names any path that overlaps one briefed for another card that is still open and was
-briefed in the last 24 hours (equal paths, a folder holding a file, a glob matching): if that agent has finished,
-ignore it. `--no-record` prints the prompt and records nothing. The prompt goes to stdout, the warnings to stderr,
-so `agenda brief ... > prompt.md` keeps them apart. One card is one agent's work: to split a card among agents, make it
-several cards (`new --from-file`, 5.1).
+**Overlapping write sets.** Parallel agents must have disjoint write sets. Each brief with `--writes` is recorded
+as a claim (5.4), and a warning on stderr names every path that overlaps a live claim's (equal paths, a folder
+holding a file, a glob matching), with whose it is. `--no-record` prints the prompt, records nothing and changes no
+card. The prompt goes to stdout, the warnings to stderr, so `agenda brief ... > prompt.md` keeps them apart.
+
+### 5.4 Who is working on what: claims
+
+A card someone is working on says so in two places, each for what it can do:
+
+| | In the card file | On this machine |
+|---|---|---|
+| What | `status = "active"` and `started` (the date) | a claim: the card, the checkout it was made in, who (optional), when, its write set |
+| Where | the card's front matter, in git | `AGENDA_HOME/claims.json` |
+| Seen by | whoever has that commit: other machines, people, history | every worktree and checkout of the repository on this machine, at once |
+| Not seen by | another worktree, until merged | another machine |
+| Ends | `done` (or `edit --status open`) | the same; `brief --finish`; or 24 hours without a refresh |
+
+A card counts as taken when either says so. `pick` leaves taken cards out and ends with who has them (`left out: 1
+active (T-3 here, by agent a, 2 h ago; --active includes them)`: `here` is this checkout, otherwise the other
+checkout's folder; a card that is active only in its file reads `T-3 since 2026-11-16`); `list` marks them `~`
+(the legend names `~ active` only when one is listed); `show` prints `claimed:` lines with each claim's write set.
+An active card is not closed: it still blocks the cards that depend on it, and `list` shows it by default.
+
+```bash
+agenda pick --claim --who "agent a"     # take the most urgent free card: of two agents picking at once, one gets it
+agenda edit T-7 --status active         # take a card you name;  --status open  gives it back
+agenda done T-7 --note "tests pass"     # closes it and ends its claims
+```
+
+| How a claim is made or ended | What happens |
+|---|---|
+| `pick --claim [--who NAME]` | under a lock on the claims file: looks again at what is taken, marks the first free card active in its file (with `started`), records the claim, prints the card |
+| `edit ID --status active` | the same for a named card (who: `$AGENDA_WHO`); done again, it refreshes the claim and keeps its write set |
+| `brief ID --writes P...` | records the write set as a claim and marks the card active (a line on stderr says the card file changed). Briefing the card again replaces that claim |
+| `brief ID --writes P... --as NAME` | a work package: briefs of one card under different names are separate claims, each compared with the others, so two agents on one card are warned of an overlap like any two |
+| `brief ID --finish [NAME...]` | ends the card's claims, or the named work packages': they stop warning. The card stays active until `done` |
+| `done ID`, `edit ID --status open` | ends every claim on the card; `--status open` also clears `started` |
+
+Claims are kept per repository, not per folder: inside git the key is the repository's common git folder and the
+backlog's path in the checkout, so two worktrees of one repository share their claims and two unrelated backlogs
+never do (outside git it is the backlog's folder). A claim lapses 24 hours after it was made or refreshed, so a
+session that died does not hold a card forever; the `active` in the card file does not lapse, and its date shows
+how old it is. Give such a card back with `edit ID --status open`. A backlog with active cards needs this version
+of the tool wherever it is checked: an older `check` rejects the status and the field.
 
 ## 6. Importing a Markdown backlog
 
@@ -326,13 +363,13 @@ call `agenda.cli.set_host(host)`, then `agenda.cli.main(argv, prog="yourtool car
 | Member | What |
 |---|---|
 | `prog`, `name`, `doc` | the command as typed (`yourtool cards`), what hints put before a subcommand, how messages name the manual |
-| `env_backlog`, `env_color`, `env_format` | the environment variables read, the first that is set winning (a host keeps its old names working by listing them first) |
+| `env_backlog`, `env_color`, `env_format`, `env_who` | the environment variables read (the backlog, the default `--color`, `--format` and `--who`), the first that is set winning (a host keeps its old names working by listing them first) |
 | `named_backlog()` | the backlog the host's own options name, tried after `--dir` and the environment |
 | `backlog_in(folder)` | the backlog a folder's own configuration names, asked of each folder on the walk up, before `todo/todo.toml` |
 | `owner(root)` | `(key, folder)` for a backlog: the key that names it in `KEY:ID` references, the folder its paths are relative to |
 | `move_target(to)` | the backlog `move --to KEY` names |
 | `show_cmd(...)`, `init_kind_cmd(...)` | the command lines printed in stubs and errors, as they run under the host |
-| `state_dir()`, `home_name` | where `briefs.json` is kept on this machine |
+| `state_dir()`, `home_name` | where `claims.json` is kept on this machine (5.4) |
 | `brief_arguments(parser)`, `brief_extra(a, B, card, owner_dir)` | options of the host's own on `brief`, and what they add: more write-set paths (recorded and checked for overlap like `--writes`) and a last section of the prompt, for a grant beyond the agent brief |
 | `brief_file`, `brief_skip`, `read_hint`, `docs_cmd`, `doc_ref(name, section)`, `skip_dir(name)` | the agent brief's default path (a backlog's `[brief] file` wins) and the lines of it to leave out; how the host's own documents are named in a brief's Read first |
 | `which`, `epilog`, `find_hint`, `to_metavar`, `to_help`, `errors` | help text on how a backlog is found, and the host's exception types that mean exit 2 |

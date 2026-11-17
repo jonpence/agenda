@@ -20,6 +20,7 @@
       "priority": 1,
       "status": "open",
       "created": "2026-01-02",
+      "started": "",
       "done": "",
       "next": true,
       "size": "S",
@@ -29,6 +30,7 @@
         "myproject/todo.py"
       ],
       "blocked_by": [],
+      "claims": [],
       "path": "<backlog>/T-1.md",
       "body": "## Description\n\nWhat: read the key on 2026-01-02.\n\n```\nkey = \"x\"\n```\n\nThen **check** it.\n\n## Acceptance criteria\n\n- the key is read\n- a bad key is an error\n\n## Notes"
     }

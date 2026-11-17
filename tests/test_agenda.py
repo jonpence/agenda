@@ -815,3 +815,163 @@ def test_a_host_adds_options_write_sets_and_text_to_a_brief(two, capsys):
     capsys.readouterr()
     T.main(["brief", "--dir", s, "T-4", "--writes", "tools/"])
     assert "tools/ overlaps tools/gen_a.py, in the write set briefed for T-3" in capsys.readouterr().err
+
+
+# --- claims: who is working on what -----------------------------------------------------------------------------------
+
+def test_pick_claim_takes_a_card_and_the_next_pick_leaves_it(backlog, capsys):
+    """--claim marks the card active in its file and records a claim here; pick then leaves it out and says whose it
+    is; list marks it ~; an active card still blocks what depends on it; done ends the claim."""
+    import json
+    d = backlog
+    run(capsys, "new", "--dir", d, "T", "first", "--priority", "1")
+    run(capsys, "new", "--dir", d, "T", "second")
+    run(capsys, "new", "--dir", d, "T", "needs the first", "--priority", "1", "--depends", "T-1")
+    assert "~" not in run(capsys, "list", "--dir", d)[1]                      # nothing active: no mark, no legend
+    rc, out = run(capsys, "pick", "--dir", d, "--claim", "--who", "agent a")
+    assert rc == 0 and out.startswith("T-1  first") and "claimed: T-1 is active" in out
+    c = T.Backlog(d).cards["T-1"]
+    assert c.status == "active" and c.started == T.today() and c.open
+    rc, out = run(capsys, "pick", "--dir", d)
+    assert out.startswith("T-2  second")                                      # T-3 is blocked by the active T-1
+    assert "1 active (T-1 here, by agent a, under 1 h ago; --active includes them)" in out and "1 blocked" in out
+    assert run(capsys, "pick", "--dir", d, "--active")[1].startswith("T-1")
+    rc, out = run(capsys, "list", "--dir", d)
+    assert "T-1    ~  P1" in out and "(* next, ~ active, b blocked" in out
+    rc, out = run(capsys, "show", "--dir", d, "T-1")
+    assert f"active · created {T.today()} · started {T.today()}" in out and "claimed: here, by agent a" in out
+    card = json.loads(run(capsys, "show", "--dir", d, "T-1", "--format", "json")[1])[0]
+    assert card["status"] == "active" and card["started"] == T.today() and card["claims"][0]["who"] == "agent a"
+    assert T.main(["pick", "--dir", d, "--claim", "-n", "2"]) == 2
+    assert T.Backlog(d).check() == []
+    rc, out = run(capsys, "pick", "--dir", d, "--claim")
+    assert out.startswith("T-2") and run(capsys, "pick", "--dir", d)[1].startswith("nothing to pick")
+    assert "now unblocked: T-3" in run(capsys, "done", "--dir", d, "T-1")[1]
+    assert T.live_claims(T.Backlog(d)) == [e for e in T.live_claims(T.Backlog(d)) if e["card"] == "T-2"]
+    assert T.Backlog(d).cards["T-1"].started == T.today()                     # kept: when work on it began
+    rc, out = run(capsys, "edit", "--dir", d, "T-2", "--status", "open")      # given back
+    B = T.Backlog(d)
+    assert B.cards["T-2"].status == "open" and not B.cards["T-2"].started and T.live_claims(B) == []
+    assert run(capsys, "edit", "--dir", d, "T-2", "--status", "active")[0] == 0
+    B = T.Backlog(d)
+    assert T.taken(B, B.cards["T-2"]) and [e["card"] for e in T.live_claims(B)] == ["T-2"]
+
+
+def test_claims_lapse_and_check_knows_active(backlog, monkeypatch, capsys):
+    d = backlog
+    run(capsys, "new", "--dir", d, "T", "a card")
+    B = T.Backlog(d)
+    assert T.claim(B, "T-1") == [] and T.taken(B, B.cards["T-1"])            # a claim alone, the file still open
+    assert "T-1    ~" in run(capsys, "list", "--dir", d)[1]
+    monkeypatch.setattr(T, "CLAIM_HOURS", -1)                                 # a day later
+    B = T.Backlog(d)
+    assert not T.taken(B, B.cards["T-1"]) and "~" not in run(capsys, "list", "--dir", d)[1]
+    monkeypatch.setattr(T, "CLAIM_HOURS", 24)
+    with open(T._claims_file(), "w", encoding="utf-8") as f:
+        f.write("not json")                                                   # a damaged file is no claims, not a crash
+    assert T.live_claims(T.Backlog(d)) == []
+    lock = T._claims_file() + ".lock"
+    open(lock, "w").close()
+    os.utime(lock, (0, 0))                                                    # a lock left by a run that died
+    assert run(capsys, "pick", "--dir", d, "--claim")[0] == 0 and not os.path.exists(lock)
+    card = os.path.join(d, "T-1.md")
+    with open(card, encoding="utf-8") as f:
+        text = f.read()
+    with open(card, "w", encoding="utf-8") as f:
+        f.write(text.replace(f'started = "{T.today()}"\n', ""))
+    rc, out = run(capsys, "check", "--dir", d)
+    assert rc == 1 and "active but no started date" in out
+
+
+def test_two_agents_picking_at_once_get_different_cards(backlog, capsys):
+    """Four processes run pick --claim together on four cards: the lock gives each its own."""
+    import json
+    import subprocess
+    d = backlog
+    for i in range(4):
+        run(capsys, "new", "--dir", d, "T", f"card {i}")
+    cmd = [sys.executable, "-m", "agenda", "pick", "--dir", d, "--claim", "--format", "json"]
+    procs = [subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE) for _ in range(4)]
+    got = []
+    for p in procs:
+        out, err = p.communicate(timeout=60)
+        assert p.returncode == 0, err
+        got += [c["id"] for c in json.loads(out)]
+    assert sorted(got) == ["T-1", "T-2", "T-3", "T-4"]
+    assert run(capsys, "pick", "--dir", d)[1].startswith("nothing to pick")
+
+
+def test_a_claim_is_seen_from_another_worktree(tmp_path, capsys):
+    """Claims are keyed by the repository, not the folder: a card claimed in one git worktree is left out by pick in
+    another, whose copy of the card file still says open."""
+    import shutil
+    import subprocess
+    if not shutil.which("git"):
+        pytest.skip("git is not installed")
+    main, wt = str(tmp_path / "main"), str(tmp_path / "wt")
+
+    def git(*args, cwd=main):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args], cwd=cwd, check=True,
+                       capture_output=True)
+    os.makedirs(main)
+    git("init", "-q")
+    assert T.main(["init", "--dir", os.path.join(main, "todo"), "--kind", "T=engineering"]) == 0
+    assert T.main(["new", "--dir", os.path.join(main, "todo"), "T", "one card"]) == 0
+    git("add", "-A")
+    git("commit", "-q", "-m", "a backlog")
+    git("worktree", "add", "-q", wt)
+    capsys.readouterr()
+    assert T.checkout_of(T.Backlog(os.path.join(main, "todo")))[0] == T.checkout_of(T.Backlog(os.path.join(wt, "todo")))[0]
+    assert run(capsys, "pick", "--dir", os.path.join(main, "todo"), "--claim")[1].startswith("T-1")
+    rc, out = run(capsys, "pick", "--dir", os.path.join(wt, "todo"))
+    assert out.startswith("nothing to pick") and f"1 active (T-1 in {os.path.realpath(main)}, under 1 h ago" in out
+    B = T.Backlog(os.path.join(wt, "todo"))
+    assert B.cards["T-1"].status == "open" and T.taken(B, B.cards["T-1"])     # the file there is not merged yet
+    assert "T-1    ~" in run(capsys, "list", "--dir", os.path.join(wt, "todo"))[1]
+    T.main(["brief", "--dir", os.path.join(main, "todo"), "T-1", "--writes", "src/"])
+    capsys.readouterr()
+    assert T.main(["new", "--dir", os.path.join(wt, "todo"), "T", "another"]) == 0
+    T.main(["brief", "--dir", os.path.join(wt, "todo"), "T-2", "--writes", "src/a.py"])
+    assert "src/a.py overlaps src/, in the write set briefed for T-1 (in " in capsys.readouterr().err
+    other = str(tmp_path / "unrelated" / "todo")                              # another backlog: its T-1 is its own
+    assert T.main(["init", "--dir", other, "--kind", "T=engineering"]) == 0
+    assert T.main(["new", "--dir", other, "T", "theirs"]) == 0
+    capsys.readouterr()
+    assert run(capsys, "pick", "--dir", other)[1].startswith("T-1")
+
+
+def test_work_packages_of_one_card_are_compared_and_finished(backlog, capsys):
+    """brief --as names a work package: two of one card are two claims and warn of each other; --finish ends them,
+    and a finished one no longer warns. The card becomes active with its first recorded brief."""
+    d = backlog
+    run(capsys, "new", "--dir", d, "T", "a big card")
+    run(capsys, "new", "--dir", d, "T", "another")
+
+    def brief(*argv):
+        rc = T.main(["brief", "--dir", d, *argv])
+        return rc, capsys.readouterr()
+    rc, io = brief("T-1", "--writes", "loc/humours*", "--no-record")
+    assert T.Backlog(d).cards["T-1"].status == "open" and "active" not in io.err         # nothing recorded or changed
+    rc, io = brief("T-1", "--writes", "loc/humours*", "--as", "wp-b", "--who", "agent b")
+    assert "T-1 is now active" in io.err and "warning" not in io.err and T.Backlog(d).cards["T-1"].status == "active"
+    rc, io = brief("T-1", "--writes", "loc/humours_testing.yml", "--as", "wp-c")
+    assert ("loc/humours_testing.yml overlaps loc/humours*, in the write set briefed for T-1 (as wp-b, here, by agent b, "
+            "under 1 h ago)") in io.err and "is now active" not in io.err
+    rc, io = brief("T-1", "--writes", "loc/humours*", "--as", "wp-b", "--who", "agent b")  # wp-b again: replaced,
+    assert io.err.count("warning") == 1 and "briefed for T-1 (as wp-c, here" in io.err     # and wp-c warns it back
+    rc, io = brief("T-2", "--writes", "loc/")
+    assert io.err.count("warning") == 2 and "(as wp-c, here" in io.err
+    out = run(capsys, "show", "--dir", d, "T-1")[1]
+    assert "claimed: as wp-b, here, by agent b, under 1 h ago; writes: loc/humours*" in out and "claimed: as wp-c" in out
+    assert T.main(["brief", "--dir", d, "T-1", "--finish", "nosuch"]) == 2
+    assert "no live claim named nosuch (it has: wp-b, wp-c)" in capsys.readouterr().err
+    rc, io = brief("T-1", "--finish", "wp-b")
+    assert rc == 0 and "T-1: finished 1 claim(s) (wp-b); the card is still active" in io.out
+    rc, io = brief("T-2", "--writes", "loc/humours_a.yml")
+    assert "warning" not in io.err                                                        # wp-b is finished
+    rc, io = brief("T-1", "--finish")
+    assert "finished 1 claim(s) (wp-c)" in io.out
+    assert "warning" not in brief("T-2", "--writes", "loc/")[1].err
+    B = T.Backlog(d)
+    assert B.cards["T-1"].status == "active" and [e["card"] for e in T.live_claims(B)] == ["T-2"]
+    assert T.main(["brief", "--dir", d, "T-1", "--finish"]) == 2                           # none left to finish
