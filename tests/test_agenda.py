@@ -162,7 +162,6 @@ def test_edit_many_and_every_edit_prints(backlog, capsys, monkeypatch):
     assert "marked next" not in out and "T-1" in out
     rc, _ = run(capsys, "edit", "--dir", d, "T-1", "T-99", "--no-next")   # one unknown id: nothing written
     assert rc == 2 and T.Backlog(d).cards["T-1"].next
-    monkeypatch.setattr(T, "_STDIN", [])
     monkeypatch.setattr("sys.stdin", io.StringIO("from stdin"))
     rc, out = run(capsys, "edit", "--dir", d, "T-1", "T-2", "--append-note", "-")        # stdin read once, for both
     B = T.Backlog(d)
@@ -701,3 +700,68 @@ def test_show_points_to_a_handoff_instead_of_repeating_it(backlog, capsys):
     assert "T-1 feeds T-2." in out                                          # other annotations still in full
     rc, out = run(capsys, "show", "--dir", d, "N-2")
     assert "built the parser" in out                                        # the pointer's command prints it
+
+
+def _stdin(monkeypatch, data):
+    """stdin holding these bytes behind a reader in a legacy code page, as a Windows console gives it."""
+    import io
+    monkeypatch.setattr("sys.stdin", io.TextIOWrapper(io.BytesIO(data), encoding="cp1252"))
+
+
+MUTA = "mut\u02bfa"                              # U+02BF: two bytes in UTF-8, mojibake in cp1252
+
+
+def test_a_dash_reads_stdin_as_utf8_everywhere(backlog, monkeypatch, capsys):
+    """Every TEXT option takes `-`: stdin's bytes as UTF-8 whatever the reader's code page, a byte-order mark and
+    CRLF line ends dropped (the three reports: mojibake, a literal dash from new --description, PowerShell's mark)."""
+    d = backlog
+    piped = b"\xef\xbb\xbf" * 2 + f"{MUTA} one\r\ntwo\r\n".encode()      # Windows PowerShell 5.1 can send two marks
+    want = f"{MUTA} one\ntwo"
+    _stdin(monkeypatch, piped)
+    assert T.main(["new", "--dir", d, "T", "a card", "--description", "-", "--note", "-"]) == 0   # read once, for both
+    c = T.Backlog(d).cards["T-1"]
+    assert c.section("Description") == want and c.section("Notes") == want
+    for argv in (["edit", "T-1", "--section", "Plan", "-"], ["edit", "T-1", "--append-note", "-"],
+                 ["done", "T-1", "--note", "-"], ["annotate", "T-1", "--title", "t", "--note", "-"],
+                 ["handoff", "--force", "--note", "-"]):
+        _stdin(monkeypatch, piped)
+        assert T.main(argv[:1] + ["--dir", d] + argv[1:]) == 0, argv
+    B = T.Backlog(d)
+    c = B.cards["T-1"]
+    assert c.section("Plan") == want and c.section("Notes").count(want) == 3 and f"Done {T.today()}: {want}" in c.body
+    assert B.notes["N-1"].body == want and B.notes["N-2"].body == want
+    assert "\ufeff" not in open(c.path, encoding="utf-8").read() and "\r" not in open(c.path, newline="").read()
+    _stdin(monkeypatch, b"\xef\xbb\xbf" + f'[[card]]\r\nkind = "T"\r\ntitle = "{MUTA}"\r\n'.encode())
+    assert T.main(["new", "--dir", d, "--from-file", "-"]) == 0
+    assert T.Backlog(d).cards["T-2"].title == MUTA
+    _stdin(monkeypatch, b"caf\xe9")                                              # not UTF-8: said, nothing written
+    assert T.main(["edit", "--dir", d, "T-2", "--append-note", "-"]) == 2
+    assert "stdin: not UTF-8" in capsys.readouterr().err and T.Backlog(d).cards["T-2"].section("Notes") == ""
+
+
+def test_a_file_path_is_read_where_a_dash_is(backlog, tmp_path, capsys):
+    d = backlog
+    f = tmp_path / "plan.md"
+    f.write_bytes(b"\xef\xbb\xbf" + f"## Plan\r\n\r\n{MUTA}\r\n".encode())
+    assert T.main(["new", "--dir", d, "T", "a card", "--description", str(f)]) == 0
+    assert f"--description: the text is read from the file {f}" in capsys.readouterr().err   # never silent
+    assert T.main(["edit", "--dir", d, "T-1", "--section", "Notes", str(f), "--append-note", str(f)]) == 0
+    assert T.main(["annotate", "--dir", d, "--title", "t", "--note", str(f)]) == 0
+    B = T.Backlog(d)
+    assert B.cards["T-1"].section("Description") == "" and f"## Plan\n\n{MUTA}" in B.cards["T-1"].body
+    assert B.notes["N-1"].body == f"## Plan\n\n{MUTA}"
+    capsys.readouterr()
+    assert T.main(["edit", "--dir", d, "T-1", "--append-note", "plan.md is where it lives"]) == 0   # text stays text
+    assert T.main(["edit", "--dir", d, "T-1", "--append-note", str(tmp_path / "nowhere.md")]) == 0  # no such file: text
+    assert "read from the file" not in capsys.readouterr().err
+    assert "nowhere.md" in T.Backlog(d).cards["T-1"].section("Notes")
+
+
+def test_a_real_pipe_keeps_utf8(backlog):
+    """The same through a process's real stdin, where the console's code page would apply."""
+    import subprocess
+    r = subprocess.run([sys.executable, "-m", "agenda", "new", "--dir", backlog, "T", "piped", "--description", "-"],
+                       input=b"\xef\xbb\xbf" + MUTA.encode(), capture_output=True,
+                       env={**os.environ, "PYTHONIOENCODING": "cp1252"})
+    assert r.returncode == 0, r.stderr
+    assert T.Backlog(backlog).cards["T-1"].section("Description") == MUTA

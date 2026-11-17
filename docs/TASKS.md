@@ -134,7 +134,7 @@ is replaced (`agenda edit N-4 --no-pin`). Annotations are never deleted: they ar
 | `new KIND TITLE [--priority N] [--size S] [--description TEXT] [--accept TEXT]... [--depends ID...] [--relates ID...] [--files PATH...] [--note TEXT] [--next] [--date D] [--dry-run]` | A card with the next free id of the kind. |
 | `new --from-file FILE [--dry-run]` | Many cards from a TOML file, linked by keys local to the file (5.1); `-` reads stdin. Checks the whole file first and writes nothing on any problem; prints each key with its new id. |
 | `done ID [--note TEXT] [--drop] [--date D]` | Status done (or dropped), the date, the marker cleared, a line in Notes; says which cards that unblocked, and warns when it closed the last card marked next (naming the card `pick` would suggest). |
-| `edit ID... [--title T] [--priority N] [--status S] [--next \| --no-next] [--pin \| --no-pin] [--set KEY=VALUE]... [--add KEY=VALUE]... [--remove KEY=VALUE]... [--section NAME TEXT] [--append-note TEXT] [--editor]` | Change a card or an annotation. Several IDs get the same change (`edit H-3 H-7 --no-next`), checked for every ID before anything is written; each card changed prints one line. `--set` takes a TOML literal (else text); `--add`/`--remove` edit list fields; `-` as TEXT reads stdin (once, for every ID); `--title` and `--editor` take one ID. |
+| `edit ID... [--title T] [--priority N] [--status S] [--next \| --no-next] [--pin \| --no-pin] [--set KEY=VALUE]... [--add KEY=VALUE]... [--remove KEY=VALUE]... [--section NAME TEXT] [--append-note TEXT] [--editor]` | Change a card or an annotation. Several IDs get the same change (`edit H-3 H-7 --no-next`), checked for every ID before anything is written; each card changed prints one line. `--set` takes a TOML literal (else text); `--add`/`--remove` edit list fields; TEXT may be `-` or a file (below; stdin is read once, for every ID); `--title` and `--editor` take one ID. |
 | `annotate [ID...] --title T [--note TEXT] [--author WHO] [--pin] [--date D]` | Write an annotation over these cards (4). |
 | `handoff --note TEXT [ID...] [--next ID...] [--author WHO] [--title T] [--date D] [--force]` / `handoff --template` / `handoff --last` | End a session: a pinned handoff the next `agenda next` prints first (1); unpins the previous one; `--next` sets the markers. |
 | `move ID... --to KEY\|PATH [--dry-run] [--renumber] [--date D]` | Carry cards to another backlog: their ids kept where free (else new ones), links and annotations carried, a stub left behind (5.2). |
@@ -145,6 +145,21 @@ is replaced (`agenda edit N-4 --no-pin`). Annotations are never deleted: they ar
 | `import FILE [--date D] [--replace] [--dry-run]` | Convert a Markdown backlog (6). |
 
 Every command takes `--dir PATH`. Exit codes: 0 done; 1 `check` found problems; 2 a usage error, or no backlog.
+
+**Writing it: TEXT, `-` or a file.** Wherever an option takes TEXT (`new --description` and `--note`, `done --note`,
+`edit --section NAME TEXT` and `--append-note`, `annotate --note`, `handoff --note`), three things work:
+- the text itself;
+- `-`: the text is read from stdin (`agenda edit T-3 --section Plan - < plan.md`, or a pipe). Its bytes are decoded as
+  UTF-8 whatever the console's code page, byte-order marks at its start are dropped (Windows PowerShell 5.1 puts
+  one before everything it pipes), CRLF becomes LF, and blank lines at either end are trimmed. Several `-` in one
+  command get the same text;
+- the path of an existing file: that file's text, read the same way, with one line on stderr saying so (`agenda new T
+  "title" --description plan.md`). A text that is not a file's path is never mistaken for one; a text that is more
+  than one line is never looked up.
+
+Bytes that are not UTF-8 are an error (exit 2), and nothing is written. From Windows PowerShell 5.1 prefer the file's
+path to a pipe: the pipe encodes with `$OutputEncoding`, and where that is ASCII (5.1's own default) every
+non-ASCII character is already a `?` when it arrives.
 
 **Reading it: `--color` and `--format`** (on `pick`, `next`, `show`, `list` and `notes`):
 - `--color auto|always|never`. `auto`, the default, colours only when the output is a terminal and `NO_COLOR` is not

@@ -65,6 +65,9 @@ Notes, so it reads in a text editor and diffs in git. No database. Priority 1 is
 Reading it: pick, next, show, list and notes take --color auto|always|never (auto: colour only on a terminal, NO_COLOR
 unset) and --format table|wide|markdown|json; ${color} and ${format} set the defaults.
 
+Writing it: wherever an option takes TEXT (a description, a note, a section, a handoff), `-` reads it from stdin and
+the path of an existing file reads that file; both as UTF-8, whatever the console's code page.
+
 {which}
 Details: {doc}.
 """
@@ -903,9 +906,9 @@ def cmd_handoff(a):
         print("\n".join(out))
         return
     if not a.note:
-        raise TodoError(f"--note TEXT is required (- reads stdin); `{HOST.name} handoff --template` prints the sections to fill")
+        raise TodoError(f"--note TEXT is required (- reads stdin, a path that file); `{HOST.name} handoff --template` prints the sections to fill")
     _ids_exist(B, a.ids + a.next)
-    text = _text(a.note)
+    text = _text(a.note, "--note")
     missing = [s for s in ("Done", "State", "Next") if not re.search(rf"^## {s}", text, re.M)]
     if missing and not a.force:
         raise TodoError(f"the handoff has no section {', '.join(missing)} (`{HOST.name} handoff --template`; --force to "
@@ -1010,7 +1013,9 @@ def cmd_new(a):
     if a.date and not DATE_RE.fullmatch(a.date):
         raise TodoError(f"--date {a.date!r} is not YYYY-MM-DD")
     ident = B.next_id(a.kind)
-    it = _new_card(B, ident, {k: getattr(a, k) for k in NEW_CARD_OPTIONS} | {"kind": a.kind, "title": a.title})
+    fields = {k: getattr(a, k) for k in NEW_CARD_OPTIONS} | {"kind": a.kind, "title": a.title}
+    fields |= {k: _text(fields[k], f"--{k}") for k in ("description", "note")}
+    it = _new_card(B, ident, fields)
     if a.dry_run:
         print(f"{ident}  {a.title}\n(dry run: nothing written; it would be {it.path})")
         return
@@ -1148,14 +1153,7 @@ def parse_card_file(B, text, source="FILE"):
 def new_from_file(a):
     B = _load(a)
     source = "stdin" if a.from_file == "-" else a.from_file
-    if a.from_file == "-":
-        text = sys.stdin.read()
-    else:
-        try:
-            with open(a.from_file, encoding="utf-8-sig") as fh:
-                text = fh.read()
-        except OSError as e:
-            raise TodoError(f"--from-file {a.from_file}: {e.strerror}") from None
+    text = read_stdin() if a.from_file == "-" else read_file(a.from_file, "--from-file")
     cards = parse_card_file(B, text, source)
     items = [(_new_card(B, ident, f), key) for ident, key, f in cards]
     w = max(len(k or "-") for _, k in items)
@@ -1175,8 +1173,9 @@ def cmd_done(a):
         raise TodoError(f"{a.id} is an annotation; `{HOST.name} edit {a.id} --no-pin` retires it")
     date = a.date or today()
     was_next = bool(c.next) and c.open
+    note = _text(a.note, "--note")
     c.meta.update(status="dropped" if a.drop else "done", done=date, next=False)
-    c.add_note(f"{'Dropped' if a.drop else 'Done'} {date}" + (f": {a.note}" if a.note else "."))
+    c.add_note(f"{'Dropped' if a.drop else 'Done'} {date}" + (f": {note}" if note else "."))
     c.save(CARD_FIELDS)
     print(f"{c.id} {c.meta['status']} {date}")
     waiting = [o for o in B.cards.values() if a.id in o.depends and o.open and not B.blocked(o)]
@@ -1262,13 +1261,13 @@ def _edit(B, it, a):
         it.meta[k] = [x for x in it.meta.get(k, []) if x not in vals]
         changed.append(k)
     for name, text in a.section:
-        it.set_section(name, _text(text))
+        it.set_section(name, _text(text, "--section"))
         changed.append(f"section {name}")
     if a.append_note:
         if is_note:
-            it.body = (it.body + "\n\n" if it.body else "") + _text(a.append_note)
+            it.body = (it.body + "\n\n" if it.body else "") + _text(a.append_note, "--append-note")
         else:
-            it.add_note(_text(a.append_note))
+            it.add_note(_text(a.append_note, "--append-note"))
         changed.append("notes")
     if not changed:
         raise TodoError("nothing to change: give a field option, --set, --add, --remove, --section, --append-note "
@@ -1276,15 +1275,49 @@ def _edit(B, it, a):
     return order, changed
 
 
-_STDIN = []        # stdin, read once: `todo edit A B --append-note -` gives both cards the same text
+# --- TEXT arguments: the text itself, `-` for stdin, or a file ------------------------------------------------------
+
+_STDIN = []        # stdin, read once a run: `edit A B --append-note -` gives both cards the same text
 
 
-def _text(t):
-    if t != "-":
-        return t
+def _decode(data, source):
+    """Bytes as text: UTF-8 whatever the console's code page, leading byte-order marks dropped (Windows PowerShell 5.1
+    puts one before what it pipes, and a second when its $OutputEncoding has one of its own), LF line ends."""
+    try:
+        return data.decode("utf-8").lstrip("﻿").replace("\r\n", "\n")
+    except UnicodeDecodeError as e:
+        raise TodoError(f"{source}: not UTF-8 ({e.reason} at byte {e.start}): save or pipe it as UTF-8") from None
+
+
+def read_stdin():
+    """Everything on stdin, read once: its bytes, not the text the console's code page would make of them (on Windows
+    that turned `ʿ` into `Ê¿`, and PowerShell's pipe puts a byte-order mark in front)."""
     if not _STDIN:
-        _STDIN.append(sys.stdin.read().strip())
+        raw = getattr(sys.stdin, "buffer", None)
+        _STDIN.append(_decode(raw.read(), "stdin") if raw is not None
+                      else sys.stdin.read().lstrip("\ufeff").replace("\r\n", "\n"))
     return _STDIN[0]
+
+
+def read_file(path, option):
+    try:
+        with open(path, "rb") as f:
+            return _decode(f.read(), f"{option} {path}")
+    except OSError as e:
+        raise TodoError(f"{option} {path}: {e.strerror}") from None
+
+
+def _text(t, option="TEXT"):
+    """A TEXT argument's text: `-` is stdin; one line that is the path of an existing file is that file's text (said
+    on stderr, so it is never silent); anything else is the text as given. None stays None."""
+    if t is None:
+        return None
+    if t == "-":
+        return read_stdin().strip()
+    if "\n" not in t and len(t) < 1000 and os.path.isfile(t):
+        print(f"{HOST.name}: {option}: the text is read from the file {t}", file=sys.stderr)
+        return read_file(t, option).strip()
+    return t
 
 
 def cmd_annotate(a):
@@ -1293,7 +1326,7 @@ def cmd_annotate(a):
     ident = B.next_note_id()
     meta = {"id": ident, "title": a.title, "created": a.date or today(), "author": a.author or "", "cards": a.ids,
             "pinned": a.pin}
-    it = Item(B.note_path(ident), meta, _text(a.note) if a.note else "")
+    it = Item(B.note_path(ident), meta, _text(a.note, "--note") if a.note else "")
     it.save(NOTE_FIELDS)
     print(f"{ident}  {a.title}\nwrote {it.path}")
 
@@ -2018,22 +2051,23 @@ def build(prog=None):
     p.add_argument("title", nargs="?", metavar="TITLE", help="one line")
     p.add_argument("--from-file", metavar="FILE",
                    help="write every [[card]] of this TOML file instead (- reads stdin); no KIND, TITLE or card options")
+    text_help = " (- reads stdin, a file's path that file)"
     p.add_argument("--dry-run", action="store_true", help="print what would be written (ids included); write nothing")
     p.add_argument("--priority", type=int, metavar="N", help="1 (now) to 5 (someday); default todo.toml default_priority")
     p.add_argument("--size", default="", help="S, M, L, S-M, ... (how much work)")
-    p.add_argument("--description", metavar="TEXT", help="what, why, where to start")
+    p.add_argument("--description", metavar="TEXT", help="what, why, where to start" + text_help)
     p.add_argument("--accept", action="append", default=[], metavar="TEXT", help="an acceptance criterion (repeatable)")
     p.add_argument("--depends", nargs="+", default=[], metavar="ID", help="cards that must be done first")
     p.add_argument("--relates", nargs="+", default=[], metavar="ID", help="related cards")
     p.add_argument("--files", nargs="+", default=[], metavar="PATH", help="relevant files")
-    p.add_argument("--note", metavar="TEXT", help="additional notes")
+    p.add_argument("--note", metavar="TEXT", help="additional notes" + text_help)
     p.add_argument("--next", action="store_true", help="mark it do-this-next")
     p.add_argument("--date", metavar="YYYY-MM-DD", help="the created date (default today)")
     p.set_defaults(func=cmd_new)
 
     p = sub_parser("done", "close a card: status done, the date, a note on how it was verified")
     p.add_argument("id", metavar="ID")
-    p.add_argument("--note", metavar="TEXT", help="how it was verified, or what was left (appended to Notes)")
+    p.add_argument("--note", metavar="TEXT", help="how it was verified, or what was left (appended to Notes)" + text_help)
     p.add_argument("--drop", action="store_true", help="dropped (not done): it will not be done")
     p.add_argument("--date", metavar="YYYY-MM-DD", help="default today")
     p.set_defaults(func=cmd_done)
@@ -2053,9 +2087,9 @@ def build(prog=None):
     p.add_argument("--add", action="append", default=[], metavar="KEY=VALUE", help="append to a list field: --add relates=H-5")
     p.add_argument("--remove", action="append", default=[], metavar="KEY=VALUE", help="remove from a list field")
     p.add_argument("--section", nargs=2, action="append", default=[], metavar=("NAME", "TEXT"),
-                   help="replace (or add) a section, repeatable: --section 'Acceptance criteria' '- ...' (TEXT - reads "
-                        "stdin)")
-    p.add_argument("--append-note", metavar="TEXT", help="append to Notes (an annotation: to its text); - reads stdin")
+                   help="replace (or add) a section, repeatable: --section 'Acceptance criteria' '- ...'"
+                        + text_help)
+    p.add_argument("--append-note", metavar="TEXT", help="append to Notes (an annotation: to its text)" + text_help)
     p.add_argument("--editor", action="store_true", help="open the file in $VISUAL / $EDITOR (notepad on Windows)")
     p.set_defaults(func=cmd_edit)
 
@@ -2065,7 +2099,7 @@ def build(prog=None):
                    "with the cards it names; --pin shows it with every `next` (a status or focus note).")
     p.add_argument("ids", nargs="*", metavar="ID", help="the cards it is about")
     p.add_argument("--title", required=True)
-    p.add_argument("--note", metavar="TEXT", help="the text (Markdown); - reads stdin")
+    p.add_argument("--note", metavar="TEXT", help="the text (Markdown)" + text_help)
     p.add_argument("--author", metavar="WHO", help="who left it (a session, a model, a person)")
     p.add_argument("--pin", action="store_true", help=f"show it with every `{HOST.name} next`")
     p.add_argument("--date", metavar="YYYY-MM-DD", help="default today")
@@ -2077,7 +2111,7 @@ def build(prog=None):
                    "sections Done this session, State, Next and Watch out (`--template` prints them to fill). --next "
                    "sets the do-this-next markers to exactly these cards. Commit it with the session's work.")
     p.add_argument("ids", nargs="*", metavar="ID", help="cards the handoff is about (beside the --next ones)")
-    p.add_argument("--note", metavar="TEXT", help="the handoff (Markdown with the sections above); - reads stdin")
+    p.add_argument("--note", metavar="TEXT", help="the handoff (Markdown with the sections above)" + text_help)
     p.add_argument("--next", nargs="+", default=[], metavar="ID",
                    help="mark exactly these cards do-this-next (others unmarked); omit to leave the markers")
     p.add_argument("--title", help="default: Handoff <date>")
@@ -2169,6 +2203,7 @@ def main(argv=None, prog=None):
     prog = prog or HOST.prog
     ap = build(prog)
     a = ap.parse_args(argv)
+    _STDIN.clear()
     utf8_stdout()
     global P, FMT
     P, FMT = Painter(), "table"
