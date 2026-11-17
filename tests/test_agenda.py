@@ -783,8 +783,6 @@ def test_the_agent_brief_is_where_the_backlog_says(backlog, tmp_path, capsys):
     assert "## The agent brief (docs/AGENTS.md)" in out and "### Rules of ours" in out and "of the default" not in out
     assert T.main(["init", "--dir", d, "--kind", "Q=questions"]) == 0            # rewrites todo.toml
     assert T.Backlog(d).brief_file == "docs/AGENTS.md" and "Q" in T.Backlog(d).kinds
-    with open(os.path.join(d, "todo.toml"), "a", encoding="utf-8") as f:
-        f.write('file2 = 1\n')
     os.remove(tmp_path / "docs" / "AGENTS.md")
     assert "No agent brief was found" in run(capsys, "brief", "--dir", d, "T-1")[1]   # named but missing: said
     with open(os.path.join(d, "todo.toml"), encoding="utf-8") as f:

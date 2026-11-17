@@ -19,6 +19,43 @@ That puts the `agenda` command in Python's Scripts folder; `python -m agenda` wo
 
 The name `agenda` on PyPI belongs to another project: never `pip install agenda`. Install by path or by git URL.
 
+**From git, with no checkout** (another repository's CI, another machine). Pin a tag, so a change here cannot break
+a build there:
+
+```bash
+python -m pip install "git+https://github.com/jonpence/agenda.git@v0.1.0"
+```
+
+pip clones the repository, builds a wheel and installs it; nothing but Python 3.11+ and git is needed, and agenda
+has no dependencies. A local repository works the same way, which is how this is tested before a push:
+`python -m pip install "git+file:///C:/Users/you/dev/agenda@v0.1.0"`.
+
+**In CI: check the backlog on every push.** `agenda check` exits 1 when a card is malformed (front matter that does
+not parse, an id that does not match its file, an unknown kind or priority, a link to a card that is not there). A
+minimal GitHub Actions job for a repository with a `todo/` folder:
+
+```yaml
+jobs:
+  backlog:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install "git+https://github.com/jonpence/agenda.git@v0.1.0"
+      - run: agenda check
+```
+
+`agenda check` finds `todo/todo.toml` from the repository's top, where a job starts; `agenda check --dir PATH` names
+another folder. While this repository is private, the job's own token cannot read it: store a fine-grained personal
+access token with read access to this repository's contents as the secret `AGENDA_TOKEN` in the repository that
+runs the job, and install with it:
+
+```yaml
+      - run: python -m pip install "git+https://x-access-token:${{ secrets.AGENDA_TOKEN }}@github.com/jonpence/agenda.git@v0.1.0"
+```
+
 ## 2. A first backlog
 
 ```bash
