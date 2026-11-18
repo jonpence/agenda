@@ -96,6 +96,7 @@ started = ""               # the date it became active
 done = ""                  # the date, once done or dropped
 next = true                # the do-this-next marker for an agent
 size = "M"                 # S, M, L, S-M, ...: how much work
+needs = "routine"          # routine | design: what it asks of whoever does it (below); unset says nothing
 depends = ["T-1"]          # must be done first: `pick` leaves the card out while any is open
 relates = ["T-5"]          # related; `show` lists links both ways
 files = ["common/x.txt"]   # relevant files
@@ -117,6 +118,12 @@ Anything else; `done` and `edit --append-note` add here.
 Front matter fields are exactly these (`agenda check` flags others). The body is free Markdown; the three sections are
 the convention `new`, `done`, `edit --section` and `show --brief` work with.
 
+`needs` says what a card asks of whoever does it, which `size` does not: a small card can turn on a choice and
+a large one can be plain work. `routine` is work that follows what is there and whose criteria can be checked.
+`design` has a choice in it that is not settled. Say which when the card is written, by whoever knows it best.
+`pick --routine` offers only cards marked `routine`, and leaves out those that need design and those that do
+not say: it is for an agent that should not be making the choices.
+
 ## 4. Annotations
 
 `notes/N-<n>.md`: front matter `id`, `title`, `created`, `author`, `cards` (the ids it is about, possibly none),
@@ -131,11 +138,11 @@ is replaced (`agenda edit N-4 --no-pin`). Annotations are never deleted: they ar
 
 | Command | What |
 |---|---|
-| `pick [--kind K...] [-n N] [--brief] [--blocked] [--any-kind] [--active] [--claim [--who NAME]]` | The most urgent open card (priority 1 first), oldest first among equals, leaving out cards blocked by an open dependency and kinds with `agent = false`; printed in full with what follows it. `-n` lists the top N instead. Cards someone is working on are left out too, and named in a last line (`--active` includes them). `--claim [--who NAME]` takes the card picked (5.4). |
+| `pick [--kind K...] [-n N] [--brief] [--blocked] [--any-kind] [--active] [--routine] [--claim [--who NAME]]` | The most urgent open card (priority 1 first), oldest first among equals, leaving out cards blocked by an open dependency and kinds with `agent = false`; printed in full with what follows it. `-n` lists the top N instead. Cards someone is working on are left out too, and named in a last line (`--active` includes them). `--claim [--who NAME]` takes the card picked (5.4). |
 | `next [--show] [--brief]` | Start a session: the last handoff, then the cards marked next, most urgent first (the card itself when there is one; with none marked, the card `pick` would give), then the pinned annotations and those naming the cards. With more than five marked, it says so: the mark means "start here", so keep it on a few and unmark the rest (`edit ID... --no-next`; `pick` still finds them by priority). |
 | `show ID... [--brief]` | A card (or an annotation) in full, its related cards (depends, depended on, relates; both ways) and the annotations naming it; a handoff naming it is one line, its id, date and title, since it names every card of its session and would repeat under each (`show N-<n>` prints it). `--brief`: fields, the first paragraph, the criteria. |
 | `list [--all \| --status S] [--kind K...] [--max-priority N] [--next] [--file GLOB...] [--relates ID] [--grep REGEX] [--sort priority\|date\|id]` | One line per card: id, marks (`*` next, `~` active, `b` blocked, `x` done, `-` dropped, `>` moved), priority, created, size, title. Default: the cards not closed (open and active) by priority, then oldest. |
-| `new KIND TITLE [--priority N] [--size S] [--description TEXT] [--accept TEXT]... [--depends ID...] [--relates ID...] [--files PATH...] [--note TEXT] [--next] [--date D] [--dry-run]` | A card with the next free id of the kind. |
+| `new KIND TITLE [--priority N] [--size S] [--needs routine\|design] [--description TEXT] [--accept TEXT]... [--depends ID...] [--relates ID...] [--files PATH...] [--note TEXT] [--next] [--date D] [--dry-run]` | A card with the next free id of the kind. |
 | `new --from-file FILE [--dry-run]` | Many cards from a TOML file, linked by keys local to the file (5.1); `-` reads stdin. Checks the whole file first and writes nothing on any problem; prints each key with its new id. |
 | `done ID [--note TEXT] [--drop] [--date D]` | Status done (or dropped), the date, the marker cleared, a line in Notes; says which cards that unblocked, and, when it closed the last card marked next, says which card `next` starts from now. Ends every claim on the card (5.4). |
 | `edit ID... [--title T] [--priority N] [--status S] [--next \| --no-next] [--pin \| --no-pin] [--set KEY=VALUE]... [--add KEY=VALUE]... [--remove KEY=VALUE]... [--section NAME TEXT] [--append-note TEXT] [--editor]` | Change a card or an annotation. Several IDs get the same change (`edit H-3 H-7 --no-next`), checked for every ID before anything is written; each card changed prints one line. `--set` takes a TOML literal (else text); `--add`/`--remove` edit list fields; `--note` is another name for `--append-note`; TEXT may be `-` or a file (below; stdin is read once, for every ID); `--title` and `--editor` take one ID. `--status active` takes a card and `--status open` gives it back (5.4). |

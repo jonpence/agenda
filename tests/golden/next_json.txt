@@ -24,6 +24,7 @@
       "done": "",
       "next": true,
       "size": "S",
+      "needs": "",
       "depends": [],
       "relates": [],
       "files": [

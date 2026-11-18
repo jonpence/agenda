@@ -22,8 +22,11 @@ import tomllib
 
 FENCE = "+++"
 SETTINGS = "todo.toml"
-CARD_FIELDS = ["id", "title", "kind", "priority", "status", "created", "started", "done", "next", "size", "depends",
-               "relates", "files"]
+CARD_FIELDS = ["id", "title", "kind", "priority", "status", "created", "started", "done", "next", "size", "needs",
+               "depends", "relates", "files"]
+# What a card needs of whoever does it. routine: it follows what is there and its criteria can be checked.
+# design: it has a choice in it that is not settled. Unset says nothing, and `pick --routine` leaves it out.
+NEEDS = ("routine", "design")
 NOTE_FIELDS = ["id", "title", "created", "author", "cards", "pinned", "handoff"]
 # active: someone is working on it (not closed: it still blocks what depends on it); moved: a stub `move` left
 STATUSES = ("open", "active", "done", "dropped", "moved")
@@ -61,7 +64,7 @@ Task cards for a repository: one Markdown file per card, sorted, picked, linked 
 
 The backlog is a folder: todo.toml (its name, kinds, priorities), one `<ID>.md` per card, and notes/ with the
 annotations (`N-<n>.md`). A card is Markdown with TOML front matter between `+++` lines (id, title, kind, priority,
-status, created, done, next, size, depends, relates, files) and the sections Description, Acceptance criteria and
+status, created, done, next, size, needs, depends, relates, files) and the sections Description, Acceptance criteria and
 Notes, so it reads in a text editor and diffs in git. No database. Priority 1 is the most urgent.
 
 Reading it: pick, next, show, list and notes take --color auto|always|never (auto: colour only on a terminal, NO_COLOR
@@ -248,7 +251,8 @@ class Item:
         if meta is None:
             raise AttributeError(k)
         defaults = {"title": "", "kind": "", "priority": 3, "status": "open", "created": "", "started": "",
-                    "done": "", "next": False, "size": "", "depends": [], "relates": [], "files": [], "author": "", "cards": [],
+                    "done": "", "next": False, "size": "", "needs": "", "depends": [], "relates": [], "files": [],
+                    "author": "", "cards": [],
                     "pinned": False, "handoff": False}
         if k == "id":
             return meta.get("id", os.path.splitext(os.path.basename(self.path))[0])
@@ -416,6 +420,8 @@ class Backlog:
                 for r in getattr(c, k):
                     if r not in self.cards:
                         out.append(f"{where}: {k} names {r}, which is not a card")
+            if c.needs and c.needs not in NEEDS:
+                out.append(f"{where}: needs {c.needs!r} is not one of {', '.join(NEEDS)}")
             for k in c.meta:
                 if k not in CARD_FIELDS:
                     out.append(f"{where}: unknown field {k!r} (fields: {', '.join(CARD_FIELDS)})")
@@ -615,6 +621,8 @@ def fields_line(B, c):
             f"priority {c.priority} ({B.priorities.get(c.priority, '?')})", c.status]
     if c.size:
         bits.append(f"size {c.size}")
+    if c.needs:
+        bits.append(f"needs {c.needs}")
     bits.append(f"created {c.created or '?'}")
     if c.started:
         bits.append(f"started {c.started}")
@@ -817,7 +825,9 @@ def cmd_pick(a):
     blocked = [c for c in cs if B.blocked(c)] if not a.blocked else []
     cs = [c for c in cs if c not in blocked]
     active = [c for c in cs if taken(B, c)] if not a.active else []
-    cs = sorted((c for c in cs if c not in active), key=B.sort_key)
+    cs = [c for c in cs if c not in active]
+    not_routine = [c for c in cs if c.needs != "routine"] if a.routine else []
+    cs = sorted((c for c in cs if c not in not_routine), key=B.sort_key)
     claimed = None
     if a.claim:
         if a.n > 1:
@@ -861,6 +871,10 @@ def cmd_pick(a):
         left.append(f"{len(blocked)} blocked by open dependencies (--blocked includes them)")
     if left_active:
         left.append(left_active)
+    if not_routine:
+        design = sum(c.needs == "design" for c in not_routine)
+        left.append(f"{len(not_routine)} not marked routine ({design} need design, {len(not_routine) - design} do not "
+                    "say; --routine left them out)")
     if left:
         print(P("\nleft out: " + "; ".join(left), "dim"))
 
@@ -1053,8 +1067,8 @@ def _new_card(B, ident, f):
     accept, depends, relates, files, note, next, date), already checked."""
     meta = {"id": ident, "title": f["title"], "kind": f["kind"], "priority": f.get("priority") or B.default_priority,
             "status": "open", "created": f.get("date") or today(), "next": bool(f.get("next")),
-            "size": f.get("size") or "", "depends": list(f.get("depends", [])), "relates": list(f.get("relates", [])),
-            "files": list(f.get("files", []))}
+            "size": f.get("size") or "", "needs": f.get("needs") or "", "depends": list(f.get("depends", [])),
+            "relates": list(f.get("relates", [])), "files": list(f.get("files", []))}
     pairs = [("Description", f.get("description") or "(to write: what, why, where to start)"),
              ("Acceptance criteria", "\n".join(f"- {x}" for x in f.get("accept", [])) or "(to write: when is it done)"),
              ("Notes", f.get("note") or "")]
@@ -1073,7 +1087,7 @@ def _check_kind_priority(B, kind, pr):
 
 
 # The options of `todo new` that describe one card, with their argparse defaults (--from-file takes none of them).
-NEW_CARD_OPTIONS = {"priority": None, "size": "", "description": None, "accept": [], "depends": [], "relates": [],
+NEW_CARD_OPTIONS = {"priority": None, "size": "", "needs": "", "description": None, "accept": [], "depends": [], "relates": [],
                     "files": [], "note": None, "next": False, "date": None}
 
 
@@ -1110,7 +1124,8 @@ def cmd_new(a):
 # field: (the types it may have, what to say when it has another). accept may be one text or a list.
 FILE_FIELDS = {
     "key": (str, "a text"), "kind": (str, "a text"), "title": (str, "a text"), "priority": (int, "a number"),
-    "size": (str, "a text"), "description": (str, "a text"), "accept": ((str, list), "a text or a list of texts"),
+    "size": (str, "a text"), "needs": (str, "a text"), "description": (str, "a text"),
+    "accept": ((str, list), "a text or a list of texts"),
     "depends": (list, "a list of keys or ids"), "relates": (list, "a list of keys or ids"),
     "files": (list, "a list of paths"), "note": (str, "a text"), "next": (bool, "true or false"),
     "date": (str, "a YYYY-MM-DD text"),
@@ -2272,6 +2287,8 @@ def build(prog=None):
     p.add_argument("--brief", action="store_true", help="the card's fields, first paragraph and criteria only")
     p.add_argument("--blocked", action="store_true", help="include cards blocked by an open dependency")
     p.add_argument("--any-kind", action="store_true", help="include kinds for a person (agent = false)")
+    p.add_argument("--routine", action="store_true",
+                   help="only cards marked needs = \"routine\": none that need design, none that do not say")
     p.add_argument("--active", action="store_true", help="include cards someone is working on")
     p.add_argument("--claim", action="store_true",
                    help="take the card picked: mark it active and record a claim on this machine")
@@ -2318,6 +2335,8 @@ def build(prog=None):
     p.add_argument("--dry-run", action="store_true", help="print what would be written (ids included); write nothing")
     p.add_argument("--priority", type=int, metavar="N", help="1 (now) to 5 (someday); default todo.toml default_priority")
     p.add_argument("--size", default="", help="S, M, L, S-M, ... (how much work)")
+    p.add_argument("--needs", default="", choices=NEEDS,
+                   help="routine: follows what is there, criteria that can be checked; design: a choice not settled")
     p.add_argument("--description", metavar="TEXT", help="what, why, where to start" + text_help)
     p.add_argument("--accept", action="append", default=[], metavar="TEXT", help="an acceptance criterion (repeatable)")
     p.add_argument("--depends", nargs="+", default=[], metavar="ID", help="cards that must be done first")

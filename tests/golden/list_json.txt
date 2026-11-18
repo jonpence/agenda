@@ -10,6 +10,7 @@
     "done": "",
     "next": true,
     "size": "S",
+    "needs": "",
     "depends": [],
     "relates": [],
     "files": [
@@ -31,6 +32,7 @@
     "done": "",
     "next": false,
     "size": "",
+    "needs": "",
     "depends": [],
     "relates": [],
     "files": [],
@@ -50,6 +52,7 @@
     "done": "",
     "next": false,
     "size": "",
+    "needs": "",
     "depends": [
       "T-1"
     ],
@@ -75,6 +78,7 @@
     "done": "2026-01-04",
     "next": false,
     "size": "",
+    "needs": "",
     "depends": [],
     "relates": [],
     "files": [],

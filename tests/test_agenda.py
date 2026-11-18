@@ -41,6 +41,35 @@ def test_new_pick_and_order(backlog, capsys):
     assert T.main(["new", "--dir", d, "X", "no such kind"]) == 2
 
 
+def test_needs_says_what_a_card_asks_of_whoever_does_it(backlog, capsys):
+    d = backlog
+    run(capsys, "new", "--dir", d, "T", "a choice to make", "--priority", "1", "--needs", "design")
+    run(capsys, "new", "--dir", d, "T", "says nothing", "--priority", "2")
+    run(capsys, "new", "--dir", d, "T", "follows the pattern", "--priority", "3", "--needs", "routine")
+    cards = T.Backlog(d).cards
+    assert [cards[i].needs for i in ("T-1", "T-2", "T-3")] == ["design", "", "routine"]
+    assert "needs" not in open(cards["T-2"].path, encoding="utf-8").read()     # unset is not written
+
+    rc, out = run(capsys, "pick", "--dir", d)
+    assert out.startswith("T-1") and "needs design" in out                       # without --routine, as before
+    rc, out = run(capsys, "pick", "--dir", d, "--routine")
+    assert out.startswith("T-3") and "needs routine" in out
+    assert "2 not marked routine (1 need design, 1 do not say; --routine left them out)" in out
+    rc, out = run(capsys, "pick", "--dir", d, "--routine", "--format", "json")
+    assert [c["id"] for c in json.loads(out)] == ["T-3"]
+
+    # It can be set and changed afterwards, and only the two words are taken.
+    run(capsys, "edit", "--dir", d, "T-2", "--set", "needs=routine")
+    rc, out = run(capsys, "pick", "--dir", d, "--routine")
+    assert out.startswith("T-2")
+    with pytest.raises(SystemExit):
+        T.main(["new", "--dir", d, "T", "no such need", "--needs", "hard"])
+    capsys.readouterr()
+    run(capsys, "edit", "--dir", d, "T-2", "--set", "needs=hard")
+    rc, out = run(capsys, "check", "--dir", d)
+    assert rc == 1 and "needs 'hard' is not one of routine, design" in out
+
+
 def test_blocked_done_unblocks(backlog, capsys):
     d = backlog
     run(capsys, "new", "--dir", d, "T", "first", "--priority", "3")
