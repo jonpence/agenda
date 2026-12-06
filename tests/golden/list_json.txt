@@ -1,6 +1,7 @@
 [
   {
     "id": "T-1",
+    "name": "",
     "title": "Parse the `myproject.toml` key and much more and much more and much more and much more and much more and much more and much more and much more ",
     "kind": "T",
     "priority": 1,
@@ -23,6 +24,7 @@
   },
   {
     "id": "U-1",
+    "name": "",
     "title": "Decide the default",
     "kind": "U",
     "priority": 2,
@@ -43,6 +45,7 @@
   },
   {
     "id": "T-2",
+    "name": "",
     "title": "Use the key | everywhere",
     "kind": "T",
     "priority": 3,
@@ -69,6 +72,7 @@
   },
   {
     "id": "T-3",
+    "name": "",
     "title": "Old work",
     "kind": "T",
     "priority": 4,

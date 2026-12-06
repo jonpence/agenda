@@ -87,6 +87,7 @@ Markdown with TOML front matter between `+++` lines:
 ```
 +++
 id = "T-3"
+name = "config-parser"     # optional: a short name shown beside the id (below)
 title = "One line"
 kind = "T"
 priority = 2
@@ -124,6 +125,16 @@ a large one can be plain work. `routine` is work that follows what is there and 
 `pick --routine` offers only cards marked `routine`, and leaves out those that need design and those that do
 not say: it is for an agent that should not be making the choices.
 
+`name` is a short handle for a card, since a bare id says nothing of what the card is and a title is a whole
+sentence: two to four words of lower-case letters and digits joined by single hyphens (`known-ways`, `pass-2`).
+It is optional; a card without one is shown as it always was. `list`, `pick`, `next` and `show` print it beside the
+id (`T-3 config-parser`), widening the id column to fit, and `--format json` has it as the field `name` (`""` when
+unset). It is only for reading: `depends`, `relates`, commits and every command still name a card by its id, the
+file is still named by the id, and a card is not looked up by its name. Give it with `new --name` (or `name` in a
+`--from-file` card), and set, change or clear it with `edit ID --set name=known-ways` (`--set name=` clears it).
+`new` refuses a name of the wrong form or one an open card has; `check` reports both, whatever wrote the card. A
+closed card's name may be given again.
+
 ## 4. Annotations
 
 `notes/N-<n>.md`: front matter `id`, `title`, `created`, `author`, `cards` (the ids it is about, possibly none),
@@ -141,8 +152,8 @@ is replaced (`agenda edit N-4 --no-pin`). Annotations are never deleted: they ar
 | `pick [--kind K...] [-n N] [--brief] [--blocked] [--any-kind] [--active] [--routine] [--claim [--who NAME]]` | The most urgent open card (priority 1 first), oldest first among equals, leaving out cards blocked by an open dependency and kinds with `agent = false`; printed in full with what follows it. `-n` lists the top N instead. Cards someone is working on are left out too, and named in a last line (`--active` includes them). `--claim [--who NAME]` takes the card picked (5.4). |
 | `next [--show] [--brief]` | Start a session: the last handoff, then the cards marked next, most urgent first (the card itself when there is one; with none marked, the card `pick` would give), then the pinned annotations and those naming the cards. With more than five marked, it says so: the mark means "start here", so keep it on a few and unmark the rest (`edit ID... --no-next`; `pick` still finds them by priority). |
 | `show ID... [--brief]` | A card (or an annotation) in full, its related cards (depends, depended on, relates; both ways) and the annotations naming it; a handoff naming it is one line, its id, date and title, since it names every card of its session and would repeat under each (`show N-<n>` prints it). `--brief`: fields, the first paragraph, the criteria. |
-| `list [--all \| --status S] [--kind K...] [--max-priority N] [--next] [--file GLOB...] [--relates ID] [--grep REGEX] [--sort priority\|date\|id]` | One line per card: id, marks (`*` next, `~` active, `b` blocked, `x` done, `-` dropped, `>` moved), priority, created, size, title. Default: the cards not closed (open and active) by priority, then oldest. |
-| `new KIND TITLE [--priority N] [--size S] [--needs routine\|design] [--description TEXT] [--accept TEXT]... [--depends ID...] [--relates ID...] [--files PATH...] [--note TEXT] [--next] [--date D] [--dry-run]` | A card with the next free id of the kind. |
+| `list [--all \| --status S] [--kind K...] [--max-priority N] [--next] [--file GLOB...] [--relates ID] [--grep REGEX] [--sort priority\|date\|id]` | One line per card: id (and name, 3), marks (`*` next, `~` active, `b` blocked, `x` done, `-` dropped, `>` moved), priority, created, size, title. Default: the cards not closed (open and active) by priority, then oldest. |
+| `new KIND TITLE [--name NAME] [--priority N] [--size S] [--needs routine\|design] [--description TEXT] [--accept TEXT]... [--depends ID...] [--relates ID...] [--files PATH...] [--note TEXT] [--next] [--date D] [--dry-run]` | A card with the next free id of the kind. |
 | `new --from-file FILE [--dry-run]` | Many cards from a TOML file, linked by keys local to the file (5.1); `-` reads stdin. Checks the whole file first and writes nothing on any problem; prints each key with its new id. |
 | `done ID [--note TEXT] [--drop] [--date D]` | Status done (or dropped), the date, the marker cleared, a line in Notes; says which cards that unblocked, and, when it closed the last card marked next, says which card `next` starts from now. Ends every claim on the card (5.4). |
 | `edit ID... [--title T] [--priority N] [--status S] [--next \| --no-next] [--pin \| --no-pin] [--set KEY=VALUE]... [--add KEY=VALUE]... [--remove KEY=VALUE]... [--section NAME TEXT] [--append-note TEXT] [--editor]` | Change a card or an annotation. Several IDs get the same change (`edit H-3 H-7 --no-next`), checked for every ID before anything is written; each card changed prints one line. `--set` takes a TOML literal (else text); `--add`/`--remove` edit list fields; `--note` is another name for `--append-note`; TEXT may be `-` or a file (below; stdin is read once, for every ID); `--title` and `--editor` take one ID. `--status active` takes a card and `--status open` gives it back (5.4). |
@@ -151,7 +162,7 @@ is replaced (`agenda edit N-4 --no-pin`). Annotations are never deleted: they ar
 | `move ID... --to KEY\|PATH [--dry-run] [--renumber] [--date D]` | Carry cards to another backlog: their ids kept where free (else new ones), links and annotations carried, a stub left behind (5.2). |
 | `brief ID [--writes PATH...] [--read REF...] [--as NAME] [--who NAME] [--no-record]` / `brief ID --finish [NAME...]` | The card as the prompt for an agent you start: its write set, what to read, the card, the agent brief (5.3). With `--writes` it records a claim and the card becomes active; it warns when write sets overlap, and `--finish` ends claims (5.4). |
 | `notes [ID] [--full]` | The annotations, pinned first, or those naming a card. |
-| `check` | Every card and annotation well formed: front matter parses, the id matches the file, kind and priority are known, dates are `YYYY-MM-DD`, closed cards have a done date, links name real cards. Exit 1 on a problem. |
+| `check` | Every card and annotation well formed: front matter parses, the id matches the file, kind and priority are known, dates are `YYYY-MM-DD`, closed cards have a done date, links name real cards, a name has its form and no two open cards share one (3). Exit 1 on a problem. |
 | `init [--name N] [--kind K=NAME]... [--user-kind K]...` | Make a backlog, or add kinds to one. |
 | `import FILE [--date D] [--replace] [--dry-run]` | Convert a Markdown backlog (6). |
 
@@ -197,7 +208,7 @@ each card has a `key` of its own, and `depends`/`relates` name either another ca
 existing card's id:
 
 ```toml
-[defaults]                 # optional: what every card shares (any field but key and title)
+[defaults]                 # optional: what every card shares (any field but key, title and name)
 kind = "T"
 priority = 3
 date = "2026-10-21"
@@ -205,6 +216,7 @@ date = "2026-10-21"
 [[card]]
 key = "parser"             # local to this file; not id-shaped (not "T-4")
 title = "Write the parser"
+name = "the-parser"        # optional; stored, unlike the key (3)
 priority = 2
 size = "M"
 description = """What, why, where to start."""
@@ -221,13 +233,13 @@ relates = ["T-1"]
 note = "Anything else."
 ```
 
-The fields are `agenda new`'s: `key`, `kind`, `title`, `priority`, `size`, `description`, `accept`, `depends`,
-`relates`, `files`, `note`, `next`, `date`; a card's own value wins over `[defaults]`. `agenda new --from-file FILE`
-checks the whole file first and writes nothing (exit 2, every problem listed) on: TOML that does not parse, an
-unknown key or a value of the wrong type, a card without a title or kind, a kind or priority the backlog does not
-have, a key used twice or shaped like an id, a reference that is neither a key in the file nor a card, or a cycle in
-`depends`. Then it gives ids in file order (the next free number of each kind), replaces the keys, writes every card
-and prints `key -> id  title` for each (`-` for a card without a key). `--dry-run` prints the same and writes nothing;
+The fields are `agenda new`'s: `key`, `kind`, `title`, `name`, `priority`, `size`, `needs`, `description`, `accept`,
+`depends`, `relates`, `files`, `note`, `next`, `date`; a card's own value wins over `[defaults]`.
+`agenda new --from-file FILE` checks the whole file first and writes nothing (exit 2, every problem listed) on: TOML
+that does not parse, an unknown key or a value of the wrong type, a card without a title or kind, a kind or priority
+the backlog does not have, a key used twice or shaped like an id, a name of the wrong form or one an open card or
+another card of the file has, a reference that is neither a key in the file nor a card, or a cycle in `depends`.
+Then it gives ids in file order (the next free number of each kind), replaces the keys, writes every card and prints `key -> id  title` for each (`-` for a card without a key). `--dry-run` prints the same and writes nothing;
 `-` as FILE reads the file from stdin. The keys are not stored: the cards name each other by id from then on.
 
 ### 5.2 Moving cards to another backlog: move

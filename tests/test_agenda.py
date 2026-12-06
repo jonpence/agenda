@@ -70,6 +70,97 @@ def test_needs_says_what_a_card_asks_of_whoever_does_it(backlog, capsys):
     assert rc == 1 and "needs 'hard' is not one of routine, design" in out
 
 
+def test_a_name_is_shown_beside_the_id(backlog, capsys):
+    d = backlog
+    run(capsys, "new", "--dir", d, "T", "pawns find ways by what they know", "--priority", "1", "--name", "known-ways",
+        "--date", "2026-01-01")
+    run(capsys, "new", "--dir", d, "T", "no name here", "--priority", "2", "--date", "2026-01-02")
+    run(capsys, "new", "--dir", d, "T", "a third", "--priority", "3", "--name", "pass-2", "--relates", "T-1",
+        "--date", "2026-01-03")
+    cards = T.Backlog(d).cards
+    assert [cards[i].name for i in ("T-1", "T-2", "T-3")] == ["known-ways", "", "pass-2"]
+    assert 'name = "known-ways"' in open(cards["T-1"].path, encoding="utf-8").read()
+    assert "name" not in cards["T-2"].meta                                    # unset is not written
+    assert os.path.basename(cards["T-1"].path) == "T-1.md"                    # never in the file's name
+
+    # list: the id column widens to the longest id and name, and every column after it stays lined up
+    rc, out = run(capsys, "list", "--dir", d)
+    lines = out.splitlines()
+    assert lines[1].startswith("T-1 known-ways    P1  2026-01-01")
+    assert lines[2].startswith("T-2            ") and lines[3].startswith("T-3 pass-2     ")
+    assert len({ln.index("P", 4) for ln in lines[1:4]}) == 1 and lines[0].index("P") == lines[1].index("P1")
+    rc, out = run(capsys, "pick", "--dir", d, "-n", "3")
+    assert [ln[:15] for ln in out.splitlines()[:3]] == ["T-1 known-ways ", "T-2            ", "T-3 pass-2     "]
+
+    # pick, next and show print it beside the id; the JSON has the field
+    rc, out = run(capsys, "pick", "--dir", d)
+    assert out.startswith("T-1 known-ways  pawns find ways") and "  T-3 pass-2  " in out
+    rc, out = run(capsys, "edit", "--dir", d, "T-1", "--next")
+    rc, out = run(capsys, "next", "--dir", d)
+    assert "\nT-1 known-ways  pawns find ways" in out
+    rc, out = run(capsys, "show", "--dir", d, "T-3")
+    assert out.startswith("T-3 pass-2  a third") and "  T-1 known-ways *" in out          # related cards too
+    rc, out = run(capsys, "show", "--dir", d, "T-2")
+    assert out.startswith("T-2  no name here")                                           # as before
+    rc, out = run(capsys, "show", "--dir", d, "T-1", "--format", "json")
+    assert json.loads(out)[0]["name"] == "known-ways"
+    rc, out = run(capsys, "show", "--dir", d, "T-1", "--format", "markdown")
+    assert out.startswith("### T-1 known-ways: pawns find ways")
+
+    # ids stay what cards are referred to by: a name is not an id
+    assert T.main(["show", "--dir", d, "known-ways"]) == 2
+    capsys.readouterr()
+    assert run(capsys, "check", "--dir", d)[0] == 0
+
+    # new refuses a name of the wrong form, and one an open card has
+    for bad in ("Known-Ways", "known", "a-b-c-d-e", "known_ways", "known--ways", "known-ways-"):
+        assert T.main(["new", "--dir", d, "T", "x", "--name", bad]) == 2
+        assert "is not two to four words" in capsys.readouterr().err
+    assert T.main(["new", "--dir", d, "T", "x", "--name", "known-ways"]) == 2
+    assert "is open card T-1's" in capsys.readouterr().err
+    assert sorted(T.Backlog(d).cards) == ["T-1", "T-2", "T-3"]
+
+    # edit --set sets, changes and clears it; check holds its form and that no two open cards share one
+    run(capsys, "edit", "--dir", d, "T-2", "--set", "name=no-name-yet")
+    assert T.Backlog(d).cards["T-2"].name == "no-name-yet"
+    run(capsys, "edit", "--dir", d, "T-2", "--set", "name=Bad Name")
+    rc, out = run(capsys, "check", "--dir", d)
+    assert rc == 1 and "T-2.md: name 'Bad Name' is not two to four words" in out
+    run(capsys, "edit", "--dir", d, "T-2", "--set", "name=known-ways")
+    rc, out = run(capsys, "check", "--dir", d)
+    assert rc == 1 and "name 'known-ways' is had by 2 open cards: T-1, T-2" in out
+    run(capsys, "done", "--dir", d, "T-1", "--note", "x")          # a closed card's name is free to take again
+    assert run(capsys, "check", "--dir", d)[0] == 0
+    run(capsys, "edit", "--dir", d, "T-2", "T-3", "--set", "name=")
+    assert "name" not in T.Backlog(d).cards["T-2"].meta
+    rc, out = run(capsys, "list", "--dir", d)
+    assert out.splitlines()[1].startswith("T-2       P2")    # no name left in the list: the columns are as before
+
+
+def test_a_card_file_may_name_its_cards(backlog, tmp_path, capsys):
+    f = tmp_path / "cards.toml"
+    f.write_text('[[card]]\nkind = "T"\ntitle = "x"\nname = "first-one"\n[[card]]\nkind = "T"\ntitle = "y"\n',
+                 encoding="utf-8")
+    assert run(capsys, "new", "--dir", backlog, "--from-file", str(f))[0] == 0
+    cards = T.Backlog(backlog).cards
+    assert cards["T-1"].name == "first-one" and cards["T-2"].name == ""
+
+
+@pytest.mark.parametrize("text, says", [
+    ('[[card]]\nkind = "T"\ntitle = "x"\nname = "One"\n', "name 'One' is not two to four words"),
+    ('[[card]]\nkind = "T"\ntitle = "x"\nname = 3\n', "name must be a text"),
+    ('[[card]]\nkind = "T"\ntitle = "x"\nname = "same-name"\n[[card]]\nkind = "T"\ntitle = "y"\nname = "same-name"\n',
+     "name 'same-name' is also card 1's in this file"),
+    ('[defaults]\nname = "for-all"\n[[card]]\nkind = "T"\ntitle = "x"\n', "unknown key 'name'"),
+])
+def test_a_card_file_with_a_bad_name_writes_nothing(backlog, tmp_path, capsys, text, says):
+    f = tmp_path / "bad.toml"
+    f.write_text(text, encoding="utf-8")
+    assert T.main(["new", "--dir", backlog, "--from-file", str(f)]) == 2
+    assert says in capsys.readouterr().err
+    assert T.Backlog(backlog).cards == {}
+
+
 def test_blocked_done_unblocks(backlog, capsys):
     d = backlog
     run(capsys, "new", "--dir", d, "T", "first", "--priority", "3")

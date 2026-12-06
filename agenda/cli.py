@@ -22,8 +22,12 @@ import tomllib
 
 FENCE = "+++"
 SETTINGS = "todo.toml"
-CARD_FIELDS = ["id", "title", "kind", "priority", "status", "created", "started", "done", "next", "size", "needs",
-               "depends", "relates", "files"]
+CARD_FIELDS = ["id", "name", "title", "kind", "priority", "status", "created", "started", "done", "next", "size",
+               "needs", "depends", "relates", "files"]
+# A card's short name, shown beside its id: two to four words of lower-case letters and digits joined by hyphens
+# (known-ways). Optional, and never what anything refers to a card by: ids are, and the file is named by the id.
+NAME_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+){1,3}")
+NAME_FORM = "two to four words of a-z and 0-9 joined by hyphens, as in known-ways"
 # What a card needs of whoever does it. routine: it follows what is there and its criteria can be checked.
 # design: it has a choice in it that is not settled. Unset says nothing, and `pick --routine` leaves it out.
 NEEDS = ("routine", "design")
@@ -64,8 +68,9 @@ Task cards for a repository: one Markdown file per card, sorted, picked, linked 
 
 The backlog is a folder: todo.toml (its name, kinds, priorities), one `<ID>.md` per card, and notes/ with the
 annotations (`N-<n>.md`). A card is Markdown with TOML front matter between `+++` lines (id, title, kind, priority,
-status, created, done, next, size, needs, depends, relates, files) and the sections Description, Acceptance criteria and
-Notes, so it reads in a text editor and diffs in git. No database. Priority 1 is the most urgent.
+status, created, done, next, size, needs, depends, relates, files; and name, optional) and the sections Description,
+Acceptance criteria and Notes, so it reads in a text editor and diffs in git. No database. Priority 1 is the most
+urgent.
 
 Reading it: pick, next, show, list and notes take --color auto|always|never (auto: colour only on a terminal, NO_COLOR
 unset) and --format table|wide|markdown|json; ${color} and ${format} set the defaults.
@@ -250,7 +255,7 @@ class Item:
         meta = self.__dict__.get("meta")
         if meta is None:
             raise AttributeError(k)
-        defaults = {"title": "", "kind": "", "priority": 3, "status": "open", "created": "", "started": "",
+        defaults = {"name": "", "title": "", "kind": "", "priority": 3, "status": "open", "created": "", "started": "",
                     "done": "", "next": False, "size": "", "needs": "", "depends": [], "relates": [], "files": [],
                     "author": "", "cards": [],
                     "pinned": False, "handoff": False}
@@ -422,9 +427,18 @@ class Backlog:
                         out.append(f"{where}: {k} names {r}, which is not a card")
             if c.needs and c.needs not in NEEDS:
                 out.append(f"{where}: needs {c.needs!r} is not one of {', '.join(NEEDS)}")
+            if c.name not in ("", None) and not (isinstance(c.name, str) and NAME_RE.fullmatch(c.name)):
+                out.append(f"{where}: name {c.name!r} is not {NAME_FORM}")
             for k in c.meta:
                 if k not in CARD_FIELDS:
                     out.append(f"{where}: unknown field {k!r} (fields: {', '.join(CARD_FIELDS)})")
+        named = {}
+        for i, c in self.cards.items():
+            if c.open and isinstance(c.name, str) and c.name:
+                named.setdefault(c.name, []).append(i)
+        for name, ids in named.items():
+            if len(ids) > 1:
+                out.append(f"name {name!r} is had by {len(ids)} open cards: {', '.join(ids)}")
         for n in self.notes.values():
             where = os.path.relpath(n.path, self.root)
             if not n.title:
@@ -600,9 +614,20 @@ def _marks(B, c):
     return mark + ("b" if c.open and B.blocked(c) else " ")
 
 
-def one_line(B, c):
+def id_label(c):
+    """The id, and the card's name beside it when it has one: `T-71 known-ways`."""
+    return f"{c.id} {c.name}" if c.name else c.id
+
+
+def id_width(cs):
+    """The width of the id column for these cards: 7, as it always was, or wider to fit the longest id and name."""
+    return max([7] + [len(id_label(c)) + 1 for c in cs if c.name])
+
+
+def one_line(B, c, w=7):
+    """One card on a line; w is the id column's width (`id_width` of the cards printed together)."""
     mark = _marks(B, c)
-    head = f"{c.id:<7}{mark} P{c.priority}  {c.created or '?':10s}  {c.size or '':<6}"
+    head = f"{id_label(c):<{w}}{mark} P{c.priority}  {c.created or '?':10s}  {c.size or '':<6}"
     title = _clip(c.title, WIDTH - len(head))
     if not P.on:
         return head + title
@@ -610,7 +635,9 @@ def one_line(B, c):
     m0 = {"*": P("*", "cyan", "bold"), "~": P("~", "yellow", "bold"), "x": P("x", "green"), "-": P("-", "dim"), ">": P(">", "dim")}.get(mark[0], mark[0])
     m1 = P("b", "magenta") if mark[1] == "b" else mark[1]
     created = c.created or "?"
-    return (P.pad(c.id, 7, "dim" if shut else "bold") + m0 + m1 + " "
+    ident = (P(c.id, "dim" if shut else "bold") + (" " + P(str(c.name), "cyan") if c.name else "")
+             + " " * max(0, w - len(id_label(c))))
+    return (ident + m0 + m1 + " "
             + P(f"P{c.priority}", *(() if shut else PRIORITY_STYLE.get(c.priority, ()))) + "  "
             + P.pad(created, 10, "dim", *(("underline",) if created != "?" else ())) + "  "
             + P(f"{c.size or '':<6}", "dim") + P.inline(title, *(("dim",) if shut else ())))
@@ -661,7 +688,8 @@ def show_note(n, out):
 
 
 def show_card(B, c, brief=False, skip_notes=()):
-    out = [f"{P(c.id, 'bold')}  {P.inline(c.title, 'bold')}", fields_line(B, c)]
+    name = f" {P(str(c.name), 'cyan')}" if c.name else ""
+    out = [f"{P(c.id, 'bold')}{name}  {P.inline(c.title, 'bold')}", fields_line(B, c)]
     blocked = B.blocked(c)
     if c.depends:
         out.append(_label(f"depends on: {', '.join(c.depends)}")
@@ -688,7 +716,9 @@ def show_card(B, c, brief=False, skip_notes=()):
         out.append(P.body(c.body))
     rel = B.related(c)
     if rel:
-        out += ["", P("related cards:", "bold")] + [f"  {one_line(B, r)}   {P(f'({how})', 'dim')}" for r, how in rel]
+        w = id_width([r for r, _ in rel])
+        out += ["", P("related cards:", "bold")] + [f"  {one_line(B, r, w)}   {P(f'({how})', 'dim')}"
+                                                   for r, how in rel]
     notes = [n for n in B.notes_for(c.id) if n.id not in skip_notes]
     for n in notes:
         out += ["", P.sep("-" * 40)]
@@ -734,7 +764,7 @@ def md_table(B, cards, extra=None):
     rows = [head, "|---|---|---|---|---|---|" + ("---|" if extra else "")]
     for c in cards:
         marks = _marks(B, c).strip() or ""
-        row = [c.id, f"`{marks}`" if marks else "", f"P{c.priority}", c.created or "?", c.size or "", c.title]
+        row = [id_label(c), f"`{marks}`" if marks else "", f"P{c.priority}", c.created or "?", c.size or "", c.title]
         if extra:
             row.append(extra.get(c.id, ""))
         rows.append("| " + " | ".join(_md_cell(x) for x in row) + " |")
@@ -756,7 +786,7 @@ def md_note(n, level=3):
 
 
 def md_card(B, c, brief=False):
-    out = [f"### {c.id}: {c.title}", "", fields_line(B, c)]
+    out = [f"### {id_label(c)}: {c.title}", "", fields_line(B, c)]
     for label, ids in (("depends on", c.depends), ("relates to", c.relates), ("files", c.files)):
         if ids:
             out.append(f"- {label}: {', '.join(ids)}")
@@ -810,10 +840,11 @@ def cmd_list(a):
         return
     moved = ", > moved" if any(c.status == "moved" for c in cs) else ""
     active = "~ active, " if any(taken(B, c) for c in cs) else ""
-    print(P(f"{'id':<7}{'':2s} {'P':2s}  {'created':10s}  {'size':<6}title", "dim")
+    w = id_width(cs)
+    print(P(f"{'id':<{w}}{'':2s} {'P':2s}  {'created':10s}  {'size':<6}title", "dim")
           + P(f"        (* next, {active}b blocked, x done, - dropped{moved})", "dim"))
     for c in cs:
-        print(one_line(B, c))
+        print(one_line(B, c, w))
     print(P(f"\n{len(cs)} card(s); {sum(c.open for c in B.cards.values())} open of {len(B.cards)} in {B.root}", "dim"))
 
 
@@ -853,14 +884,16 @@ def cmd_pick(a):
         print(md_table(B, cs[:a.n]) if a.n > 1 else md_card(B, cs[0], brief=a.brief))
         return 0
     if a.n > 1:
+        w = id_width(cs[:a.n])
         for c in cs[:a.n]:
-            print(one_line(B, c))
+            print(one_line(B, c, w))
     else:
         print(show_card(B, cs[0], brief=a.brief))
         if len(cs) > 1:
             print("\n" + P("then:", "bold"))
+            w = id_width(cs[1:5])
             for c in cs[1:5]:
-                print("  " + one_line(B, c))
+                print("  " + one_line(B, c, w))
     if claimed:
         print(f"\nclaimed: {claimed.id} is active, yours until `{HOST.name} done {claimed.id}` "
               f"(`{HOST.name} edit {claimed.id} --status open` gives it back)")
@@ -924,8 +957,9 @@ def cmd_next(a):
             shown |= {n.id for n in B.notes_for(c.id)}       # show_card printed them
     else:
         print(P("NEXT", "bold", "cyan") + P.inline(f" (`{HOST.name} show ID` for one in full):"))
+        w = id_width(cs)
         for c in cs:
-            print("  " + one_line(B, c))
+            print("  " + one_line(B, c, w))
     if len(cs) > MANY_NEXT:
         print(P(f"\n{len(cs)} cards are marked next, so the mark no longer says where to start: keep it on the few "
                 f"to begin with, unmark the rest (`{HOST.name} edit ID... --no-next`; `{HOST.name} pick` still finds them by "
@@ -1047,9 +1081,10 @@ def cmd_show(a):
             out = []
             show_note(it, out)
             print("\n".join(out))
-            for r in it.cards:
-                if r in B.cards:
-                    print("  " + one_line(B, B.cards[r]))
+            named = [B.cards[r] for r in it.cards if r in B.cards]
+            w = id_width(named)
+            for c in named:
+                print("  " + one_line(B, c, w))
         else:
             print(show_card(B, it, brief=a.brief))
         if len(a.ids) > 1:
@@ -1067,12 +1102,27 @@ def _new_card(B, ident, f):
     accept, depends, relates, files, note, next, date), already checked."""
     meta = {"id": ident, "title": f["title"], "kind": f["kind"], "priority": f.get("priority") or B.default_priority,
             "status": "open", "created": f.get("date") or today(), "next": bool(f.get("next")),
-            "size": f.get("size") or "", "needs": f.get("needs") or "", "depends": list(f.get("depends", [])),
+            "name": f.get("name") or "", "size": f.get("size") or "", "needs": f.get("needs") or "", "depends": list(f.get("depends", [])),
             "relates": list(f.get("relates", [])), "files": list(f.get("files", []))}
     pairs = [("Description", f.get("description") or "(to write: what, why, where to start)"),
              ("Acceptance criteria", "\n".join(f"- {x}" for x in f.get("accept", [])) or "(to write: when is it done)"),
              ("Notes", f.get("note") or "")]
     return Item(B.card_path(ident), meta, join_sections(pairs))
+
+
+def _check_name(B, name, taken=()):
+    """The problems with a name for a new card ([] when it is fine, or none is given): its form, and an open card or
+    one of `taken` (names given earlier in the same file) having it already."""
+    if not name:
+        return []
+    if not NAME_RE.fullmatch(name):
+        return [f"name {name!r} is not {NAME_FORM}"]
+    have = [c.id for c in B.cards.values() if c.open and c.name == name]
+    if have:
+        return [f"name {name!r} is open card {have[0]}'s"]
+    if name in taken:
+        return [f"name {name!r} is also card {taken[name]}'s in this file"]
+    return []
 
 
 def _check_kind_priority(B, kind, pr):
@@ -1087,7 +1137,7 @@ def _check_kind_priority(B, kind, pr):
 
 
 # The options of `todo new` that describe one card, with their argparse defaults (--from-file takes none of them).
-NEW_CARD_OPTIONS = {"priority": None, "size": "", "needs": "", "description": None, "accept": [], "depends": [], "relates": [],
+NEW_CARD_OPTIONS = {"name": "", "priority": None, "size": "", "needs": "", "description": None, "accept": [], "depends": [], "relates": [],
                     "files": [], "note": None, "next": False, "date": None}
 
 
@@ -1108,6 +1158,9 @@ def cmd_new(a):
     _ids_exist(B, a.depends + a.relates)
     if a.date and not DATE_RE.fullmatch(a.date):
         raise TodoError(f"--date {a.date!r} is not YYYY-MM-DD")
+    problems = _check_name(B, a.name)
+    if problems:
+        raise TodoError("--" + problems[0])
     ident = B.next_id(a.kind)
     fields = {k: getattr(a, k) for k in NEW_CARD_OPTIONS} | {"kind": a.kind, "title": a.title}
     fields |= {k: _text(fields[k], f"--{k}") for k in ("description", "note")}
@@ -1123,14 +1176,15 @@ def cmd_new(a):
 
 # field: (the types it may have, what to say when it has another). accept may be one text or a list.
 FILE_FIELDS = {
-    "key": (str, "a text"), "kind": (str, "a text"), "title": (str, "a text"), "priority": (int, "a number"),
+    "key": (str, "a text"), "kind": (str, "a text"), "title": (str, "a text"), "name": (str, "a text"),
+    "priority": (int, "a number"),
     "size": (str, "a text"), "needs": (str, "a text"), "description": (str, "a text"),
     "accept": ((str, list), "a text or a list of texts"),
     "depends": (list, "a list of keys or ids"), "relates": (list, "a list of keys or ids"),
     "files": (list, "a list of paths"), "note": (str, "a text"), "next": (bool, "true or false"),
     "date": (str, "a YYYY-MM-DD text"),
 }
-FILE_DEFAULTS = [k for k in FILE_FIELDS if k not in ("key", "title")]
+FILE_DEFAULTS = [k for k in FILE_FIELDS if k not in ("key", "title", "name")]
 
 
 def _check_fields(where, table, allowed):
@@ -1209,11 +1263,14 @@ def parse_card_file(B, text, source="FILE"):
     if problems:
         raise TodoError("\n".join(problems))
     # every field is the right type from here on
-    merged, next_num, out = [], {}, []
+    merged, next_num, out, names = [], {}, [], {}
     for n, c in enumerate(cards, 1):
         f = {**defaults, **c}
         f["accept"] = [f["accept"]] if isinstance(f.get("accept"), str) else f.get("accept", [])
         where = f"{source} card {n}" + (f" ({c['key']})" if c.get("key") else "")
+        problems += [f"{where}: {p}" for p in _check_name(B, f.get("name"), names)]
+        if f.get("name"):
+            names.setdefault(f["name"], n)
         if not f.get("kind"):
             problems.append(f"{where}: no kind (give kind, or kind in [defaults])")
         else:
@@ -2334,6 +2391,8 @@ def build(prog=None):
     text_help = " (- reads stdin, a file's path that file)"
     p.add_argument("--dry-run", action="store_true", help="print what would be written (ids included); write nothing")
     p.add_argument("--priority", type=int, metavar="N", help="1 (now) to 5 (someday); default todo.toml default_priority")
+    p.add_argument("--name", default="", help="a short name shown beside the id: two to four words of a-z and 0-9 "
+                   "joined by hyphens (known-ways)")
     p.add_argument("--size", default="", help="S, M, L, S-M, ... (how much work)")
     p.add_argument("--needs", default="", choices=NEEDS,
                    help="routine: follows what is there, criteria that can be checked; design: a choice not settled")

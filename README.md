@@ -60,7 +60,8 @@ runs the job, and install with it:
 
 ```bash
 agenda init --kind T="engineering" --user-kind D     # makes todo/todo.toml; D cards are for a person, never picked
-agenda new T "Parse the config" --priority 2 --description "What, why, where to start." --accept "it parses"
+agenda new T "Parse the config" --name config-parser --priority 2 --description "What, why, where to start." \
+    --accept "it parses"
 agenda pick                                          # the most urgent open card an agent may do
 agenda done T-1 --note "tests pass"
 agenda check                                         # every card well formed (exit 1 if not)
@@ -68,6 +69,9 @@ agenda check                                         # every card well formed (e
 
 The backlog is found by walking up from the current folder to the first `todo/todo.toml`, so the commands work
 from anywhere in the repository; `--dir PATH` or `AGENDA_BACKLOG` names one outright.
+
+`--name` is optional: a short name of two to four hyphenated words, printed beside the id (`T-1 config-parser`) so
+a list says what each card is. Cards are still referred to by id (`docs/TASKS.md` 3).
 
 ## 3. The commands
 
@@ -84,7 +88,7 @@ from anywhere in the repository; `--dir PATH` or `AGENDA_BACKLOG` names one outr
 | `handoff` | end a session: a pinned note the next `next` prints first |
 | `move` | carry cards to another backlog, leaving stubs |
 | `brief` | a card as the prompt for an agent you start, with its write set |
-| `check` | validate the backlog (for CI) |
+| `check` | validate the backlog (for CI): fields, links, names |
 | `init`, `import` | make a backlog; convert a Markdown one |
 
 Reading commands take `--format table|wide|markdown|json` and `--color auto|always|never`; plain output is stable
