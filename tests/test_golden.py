@@ -93,9 +93,10 @@ RECORD_VIEWS = {
     "decisions_json": ["decisions", "--format", "json"],
 }
 RECORDS = {
-    "0001-the-first.md": "# 0001: The first\n\n## Decision\n\nThis.\n\n## Not settled\n\n- how many\n- **when**, after 2026-01-02\n\n## Consequences\n\nNo.\n",
+    "0001-the-first.md": "# 0001: The first\n\n## Decision\n\nThis.\n\n## Not settled\n\n- how many\n- **when**, after 2026-01-02\n- where it is kept, which was for a later record.\n  Settled by record 0002.\n\n## Consequences\n\nNo.\n",
     "0002-the-second.md": "# 0002: The second\n\n## Decision\n\nThat.\n",
     "0003-the-third.md": "# The third\n\n## Not settled\n\n## Consequences\n",
+    "0004-the-fourth.md": "# 0004: The fourth\n\n## Not settled\n\n- who does it. Settled by card T-1.\n",
     "README.md": "# Records\n",
 }
 

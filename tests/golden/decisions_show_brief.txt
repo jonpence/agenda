@@ -18,6 +18,8 @@ decision records:
         not settled:
           - how many
           - **when**, after 2026-01-02
+          - where it is kept, which was for a later record.
+            Settled by record 0002.
   0002  The second
         docs/decisions/0002-the-second.md
         not settled: (not written: the record has no "Not settled" section)

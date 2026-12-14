@@ -3,11 +3,17 @@
                           not settled:
                             - how many
                             - **when**, after 2026-01-02
+                            - where it is kept, which was for a later record.
+                              Settled by record 0002.
   0002    1 open card(s)  The second
                           docs/decisions/0002-the-second.md
                           not settled: (not written: the record has no "Not settled" section)
   0003    0 open card(s)  The third
                           docs/decisions/0003-the-third.md
                           not settled: (nothing was left open)
+  0004    0 open card(s)  The fourth
+                          docs/decisions/0004-the-fourth.md
+                          not settled:
+                            - who does it. Settled by card T-1.
 
-3 record(s) shown of 3 in <owner>/docs/decisions; 1 with something not settled, 1 with no "Not settled" section (--open: only those with something not settled)
+4 record(s) shown of 4 in <owner>/docs/decisions; 1 with something not settled, 1 with no "Not settled" section (--open: only those, and only what is still open of each)

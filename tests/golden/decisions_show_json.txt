@@ -31,14 +31,16 @@
         "found": true,
         "title": "The first",
         "path": "<owner>/docs/decisions/0001-the-first.md",
-        "unsettled": "- how many\n- **when**, after 2026-01-02"
+        "unsettled": "- how many\n- **when**, after 2026-01-02\n- where it is kept, which was for a later record.\n  Settled by record 0002.",
+        "open": "- how many\n- **when**, after 2026-01-02"
       },
       {
         "id": "0002",
         "found": true,
         "title": "The second",
         "path": "<owner>/docs/decisions/0002-the-second.md",
-        "unsettled": null
+        "unsettled": null,
+        "open": null
       }
     ]
   }

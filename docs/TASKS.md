@@ -79,6 +79,7 @@ file = "docs/AGENT_BRIEF.md"   # the agent brief, relative to the folder above t
 [decisions]                # optional: where the decision records cards name are (3.1)
 path = "../docs/decisions"     # relative to the backlog folder
 unsettled = "Not settled"      # the heading of a record's section saying what it left open (this is the default)
+settled = "Settled by"         # the words that begin the last sentence of a line since settled (this is the default)
 ```
 
 `agenda init --kind T="engineering" --user-kind U` writes it. Kinds belong to the backlog, not the tool: a repository uses
@@ -160,6 +161,14 @@ things, and `show` and `decisions` tell them apart:
 | has the section, empty or saying only "Nothing." or "None." | `(nothing was left open)` |
 | has no such section | `(not written: the record has no "Not settled" section)`: nobody wrote it down |
 
+A record is not rewritten when something it left open is settled later: the line stays, and says what settled it in
+a last sentence that begins `Settled by` (or the words `settled` names): "Piles are wanted later and are their own
+card. Settled by record 0036." A line is a list item that begins a line, with the lines under it, or a paragraph in
+no item. `show` prints such a line with the rest, because whoever opens the card should see that it was settled and
+by what. `decisions --open` leaves it out (5.5). A line that says so of a part only, in the middle of a sentence
+("how much asking a tick: settled by card T-131"), is still open, and so is one whose `Settled by` sentence is not
+its last: when in doubt a line is shown.
+
 Give the field with `new --decisions 0039,0043` (or `0039 0043`, or `decisions` in a `--from-file` card), and change
 it as `relates` is changed: `edit ID --add decisions=0039`, `--remove decisions=0039`, `--set 'decisions=["0039"]'`
 (`--set decisions=` clears it). Each refuses an id that is not a record, and a backlog with no `[decisions]` table.
@@ -193,7 +202,7 @@ is replaced (`agenda edit N-4 --no-pin`). Annotations are never deleted: they ar
 | `move ID... --to KEY\|PATH [--dry-run] [--renumber] [--date D]` | Carry cards to another backlog: their ids kept where free (else new ones), links and annotations carried, a stub left behind (5.2). |
 | `brief ID [--writes PATH...] [--read REF...] [--as NAME] [--who NAME] [--no-record]` / `brief ID --finish [NAME...]` | The card as the prompt for an agent you start: its write set, what to read, the card, the agent brief (5.3). With `--writes` it records a claim and the card becomes active; it warns when write sets overlap, and `--finish` ends claims (5.4). |
 | `notes [ID] [--full]` | The annotations, pinned first, or those naming a card. |
-| `decisions [--open]` | Every decision record: id, how many open cards name it, title, path, what it left open; `--open` only those with something open (5.5). |
+| `decisions [--open]` | Every decision record: id, how many open cards name it, title, path, what it left open; `--open` only what is still open, less the lines since settled (5.5). |
 | `check` | Every card and annotation well formed: front matter parses, the id matches the file, kind and priority are known, dates are `YYYY-MM-DD`, closed cards have a done date, links name real cards, a name has its form and no two open cards share one (3), `decisions` names records that are there in a backlog with a `[decisions]` table whose folder exists and has no id twice (3.1); a record no card names is fine. Exit 1 on a problem. |
 | `init [--name N] [--kind K=NAME]... [--user-kind K]...` | Make a backlog, or add kinds to one. |
 | `import FILE [--date D] [--replace] [--dry-run]` | Convert a Markdown backlog (6). |
@@ -230,7 +239,7 @@ non-ASCII character is already a `?` when it arrives.
   lists as a table and cards and annotations as sections (their own headings nested under them), to paste into a
   document or an issue. `json` is for scripts: a card's front-matter fields as in its file (defaults filled), its
   `body`, `path`, `blocked_by` and `claims` (the live ones, 5.4), and in `show`, `pick` and `next` its `records` (each
-  `id`, `found`, `title`, `path` and `unsettled`: `null` when the record has no such section, `""` when it is empty; 3.1); an annotation's fields, `body` and `path`; `next` gives `{"handoff", "next",
+  `id`, `found`, `title`, `path`, `unsettled` (`null` when the record has no such section, `""` when it is empty) and `open` (that text less the lines since settled); 3.1); an annotation's fields, `body` and `path`; `next` gives `{"handoff", "next",
   "annotations"}`, `pick` a list of the cards it would pick (`-n`). Neither markdown nor json is ever coloured.
 - Machine defaults without typing them (environment variables): `AGENDA_COLOR` and `AGENDA_FORMAT` (an option given wins).
 
@@ -393,8 +402,11 @@ agenda decisions --open          # only the records that left something open: wh
 ```
 
 `decisions` lists every record in the folder, those no card names included (with `0 open card(s)`); closed cards are
-not counted. `--open` keeps the records whose section has text, leaving out an empty section (nothing left open) and
-a missing one. It takes `--format markdown|json` like the other reading commands.
+not counted. `--open` is what is still to be decided: it keeps the records with a line that has not since been
+settled (3.1), prints only those lines, and says how many it left out of each (`(2 more since settled, not shown)`).
+An empty section, a missing one and a record whose every line was settled are left out. It takes
+`--format markdown|json` like the other reading commands; in JSON a record carries both `unsettled`, what it says,
+and `open`, what is left of that.
 
 ## 6. Importing a Markdown backlog
 

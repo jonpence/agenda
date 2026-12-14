@@ -28,6 +28,8 @@ Per the first.
 
 - how many
 - **when**, after 2026-01-02
+- where it is kept, which was for a later record.
+  Settled by record 0002.
 
 ##### 0002: The second
 

@@ -1444,3 +1444,65 @@ def test_a_record_that_says_nothing_in_a_word_left_nothing_open(tmp_path, body, 
     p = tmp_path / "0001-a-record.md"
     p.write_text(f"# 0001: A record\n\nWhat was decided.\n\n## Not settled\n\n{body}\n", encoding="utf-8")
     assert T.Record.load(str(p), "0001").unsettled == left
+
+
+SETTLED_BODY = ("- piles are wanted later and are their own card (T-85).\n  Settled by record 0036.\n"
+                "- the numbers. How much asking a tick: settled by card T-131.\n"
+                "- **who posts.** Settled by card D-5: the overseer goes by the board (record 0038).\n"
+                "- which is first. Settled by record 0040. But not for orders.\n\n"
+                "A paragraph in no item. Settled by record 0041.\n\nAnother, still open.")
+
+
+def test_a_line_whose_last_sentence_says_what_settled_it_is_not_still_open(tmp_path):
+    p = tmp_path / "0001-a-record.md"
+    p.write_text(f"# 0001: A record\n\n## Not settled\n\n{SETTLED_BODY}\n", encoding="utf-8")
+    r = T.Record.load(str(p), "0001")
+    assert r.unsettled == SETTLED_BODY                                       # what the record says is not changed
+    assert r.closed == 3
+    assert r.open == ("- the numbers. How much asking a tick: settled by card T-131.\n"      # a part only: open
+                      "- which is first. Settled by record 0040. But not for orders.\n\n"    # not its last sentence
+                      "Another, still open.")
+    assert T.Record.load(str(p), "0001", settled="Decided in").closed == 0   # the words are the backlog's to name
+    p.write_text("# 0001: A record\n\n## Not settled\n\n- one. Settled by card T-1.\n", encoding="utf-8")
+    r = T.Record.load(str(p), "0001")
+    assert r.open == "" and r.closed == 1 and r.unsettled                    # every line settled: nothing is open
+    for body in ("", "- a\n- b\n\n### Under it\n\ntext"):                 # nothing settled: open is the text itself
+        r = T.Record("0001", str(p), "t", body)
+        assert r.open == body and r.closed == 0
+    assert T.Record("0001", str(p), "t", None).open is None
+
+
+def test_decisions_open_leaves_out_what_was_since_settled_and_show_does_not(decided, capsys):
+    d = decided
+    folder = os.path.join(os.path.dirname(d), "docs", "decisions")
+    with open(os.path.join(folder, "0045-all-settled.md"), "w", encoding="utf-8", newline="\n") as f:
+        f.write("# 0045: All settled\n\n## Not settled\n\n- one. Settled by card T-1.\n")
+    with open(os.path.join(folder, "0046-part-settled.md"), "w", encoding="utf-8", newline="\n") as f:
+        f.write("# 0046: Part settled\n\n## Not settled\n\n- one. Settled by card T-1.\n- two, still open\n")
+    run(capsys, "edit", "--dir", d, "T-2", "--add", "decisions=0045", "--add", "decisions=0046")
+    rc, out = run(capsys, "decisions", "--dir", d)
+    assert "- one. Settled by card T-1." in out and "2 with something not settled" in out   # 0039 and 0046
+    rc, out = run(capsys, "decisions", "--dir", d, "--open")
+    assert "0045" not in out and "0046" in out and "- two, still open" in out
+    assert "- one. Settled by card T-1." not in out and "(1 more since settled, not shown)" in out
+    assert "2 record(s) shown of 5" in out
+    js = json.loads(run(capsys, "decisions", "--dir", d, "--open", "--format", "json")[1])
+    assert [(r["id"], r["open"]) for r in js if r["id"] != "0039"] == [("0046", "- two, still open")]
+    md = run(capsys, "decisions", "--dir", d, "--open", "--format", "markdown")[1]
+    assert md.endswith("- two, still open\n\n(1 more since settled, not shown)\n") and "0045" not in md
+    rc, out = run(capsys, "show", "--dir", d, "T-2")                         # whoever opens the card sees all of it
+    assert out.count("- one. Settled by card T-1.") == 2 and "- two, still open" in out
+
+
+def test_the_words_for_settled_are_the_backlogs_to_name(backlog, capsys):
+    d = backlog
+    _records(os.path.join(os.path.dirname(d), "docs", "decisions"))
+    with open(os.path.join(os.path.dirname(d), "docs", "decisions", "0045-x.md"), "w", encoding="utf-8") as f:
+        f.write("# 0045: X\n\n## Not settled\n\n- one. Decided in record 0039.\n")
+    _decisions_table(d, extra='settled = "Decided in"\n')
+    recs = T.Backlog(d).records()
+    assert recs["0045"].open == "" and recs["0045"].closed == 1
+    T.Backlog(d).save_settings()                                             # written back, it is still named
+    with open(os.path.join(d, "todo.toml"), encoding="utf-8") as f:
+        assert 'settled = "Decided in"' in f.read()
+    assert T.Backlog(d).records()["0045"].closed == 1

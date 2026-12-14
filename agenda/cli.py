@@ -35,8 +35,10 @@ NEEDS = ("routine", "design")
 # Decision records (todo.toml [decisions]): Markdown files in a folder, each named by an id of digits and a hyphen
 # (0039-a-posting-carries-directions.md). Its title is its first `# ` heading less a leading `0039: `; the section
 # headed `unsettled` (default "Not settled") says what it left open. A card names records in its field `decisions`.
+# A line of that section whose last sentence begins with `settled` (default "Settled by") has since been settled.
 RECORD_RE = re.compile(r"^(\d+)-.*\.md$")
 UNSETTLED = "Not settled"
+SETTLED = "Settled by"
 NOTE_FIELDS = ["id", "title", "created", "author", "cards", "pinned", "handoff"]
 # active: someone is working on it (not closed: it still blocks what depends on it); moved: a stub `move` left
 STATUSES = ("open", "active", "done", "dropped", "moved")
@@ -296,16 +298,43 @@ class Item:
         self.set_section("Notes", (old + "\n\n" if old else "") + text)
 
 
+def record_items(text):
+    """The items of a record's section saying what it left open: each list item that begins a line, with the lines
+    under it, and each paragraph or heading that is in none. Joined again they are the text."""
+    items, blank = [], True
+    for ln in text.split("\n"):
+        if ln.strip() and (not items or re.match(r"^([-*+]|\d+[.)])\s", ln) or (blank and not ln[0].isspace())):
+            items.append([])
+        if items:
+            items[-1].append(ln)
+        blank = not ln.strip()
+    return ["\n".join(i) for i in items]
+
+
+def is_settled(item, settled=SETTLED):
+    """Whether an item of that section has since been settled: its last sentence begins with the words `settled`
+    ("... its own card. Settled by record 0036."). One that says so of a part only, in the middle of a sentence,
+    is still open."""
+    flat = re.sub(r"^([-*+]|\d+[.)])\s+", "", " ".join(item.split()))
+    last = re.split(r"(?<=[.!?])[\"'*_`)\]]*\s+", flat)[-1].lstrip("*_`")        # "**Who posts.** Settled by ..."
+    return last.casefold().startswith(settled.casefold())
+
+
 class Record:
     """A decision record: its id, path, title, and the text of its section saying what it left open (`unsettled`:
     None when it has no such section, "" when the section is there and empty or says only "Nothing." or "None.":
-    nothing was left open)."""
+    nothing was left open). `open` is that text less the items since settled (is_settled), and `closed` how many
+    those are: `unsettled` is what the record says, `open` what is still to be decided."""
 
-    def __init__(self, ident, path, title, unsettled):
+    def __init__(self, ident, path, title, unsettled, settled=SETTLED):
         self.id, self.path, self.title, self.unsettled = ident, path, title, unsettled
+        items = record_items(unsettled or "")
+        still = [i for i in items if not is_settled(i, settled)]
+        self.closed = len(items) - len(still)
+        self.open = unsettled if not self.closed else "\n".join(still).strip()
 
     @classmethod
-    def load(cls, path, ident, heading=UNSETTLED):
+    def load(cls, path, ident, heading=UNSETTLED, settled=SETTLED):
         with open(path, encoding="utf-8-sig") as f:
             text = f.read().replace("\r\n", "\n")
         title, buf, level, unsettled, fence = "", None, 0, None, False
@@ -326,7 +355,7 @@ class Record:
             unsettled = "\n".join(buf).strip()
         if unsettled is not None and unsettled.rstrip(".").casefold() in ("nothing", "none"):
             unsettled = ""                                         # a record may say so in a word
-        return cls(ident, path, title, unsettled)
+        return cls(ident, path, title, unsettled, settled)
 
 
 # --- the backlog ----------------------------------------------------------------------------------------------------
@@ -352,16 +381,20 @@ class Backlog:
             raise TodoError(f"{path}: [brief] file must be a path relative to the folder above the backlog "
                             '(file = "docs/AGENT_BRIEF.md")')
         dec = s.get("decisions")
-        self.decisions_path, self.unsettled = None, UNSETTLED          # None: no [decisions] table, the feature off
+        self.decisions_path, self.unsettled, self.settled = None, UNSETTLED, SETTLED   # None: no table, the feature off
         if dec is not None:
-            bad = [k for k in dec if k not in ("path", "unsettled")] if isinstance(dec, dict) else []
+            bad = [k for k in dec if k not in ("path", "unsettled", "settled")] if isinstance(dec, dict) else []
             if (not isinstance(dec, dict) or not isinstance(dec.get("path"), str) or not dec["path"]
-                    or not isinstance(dec.get("unsettled", ""), str) or bad):
+                    or not isinstance(dec.get("unsettled", ""), str) or not isinstance(dec.get("settled", ""), str)
+                    or bad):
                 raise TodoError(f"{path}: [decisions] takes path, the folder of the decision records relative to the "
-                                'backlog (path = "../docs/decisions"), and unsettled, the heading of what a record '
-                                f'left open (default "{UNSETTLED}")' + (f"; not {', '.join(bad)}" if bad else ""))
+                                'backlog (path = "../docs/decisions"), unsettled, the heading of what a record '
+                                f'left open (default "{UNSETTLED}"), and settled, the words that begin the last '
+                                f'sentence of a line since settled (default "{SETTLED}")'
+                                + (f"; not {', '.join(bad)}" if bad else ""))
             self.decisions_path = dec["path"]
             self.unsettled = dec.get("unsettled") or UNSETTLED
+            self.settled = dec.get("settled") or SETTLED
         self._records = None   # read when asked for: records()
         self.key = ""          # the key naming it, when a command needs one (move: backlog_key)
         self.cards, self.notes, self.problems = {}, {}, []
@@ -401,6 +434,8 @@ class Backlog:
                       "the backlog", f"path = {_val(self.decisions_path)}"]
             if self.unsettled != UNSETTLED:
                 lines.append(f"unsettled = {_val(self.unsettled)}")
+            if self.settled != SETTLED:
+                lines.append(f"settled = {_val(self.settled)}")
         with open(os.path.join(self.root, SETTINGS), "w", encoding="utf-8", newline="\n") as f:
             f.write("\n".join(lines) + "\n")
 
@@ -429,7 +464,7 @@ class Backlog:
                                                  f"and {os.path.basename(p)} have one id, {m.group(1)}")
                     continue
                 try:
-                    self._records[m.group(1)] = Record.load(p, m.group(1), self.unsettled)
+                    self._records[m.group(1)] = Record.load(p, m.group(1), self.unsettled, self.settled)
                 except (OSError, UnicodeDecodeError) as e:
                     self._record_problems.append(f"{p}: {e}")
         return self._records
@@ -865,9 +900,15 @@ def unsettled_word(B, rec):
     return rec.unsettled or "(nothing was left open)"
 
 
-def record_lines(B, pairs, counts=None):
+def since_settled(rec):
+    """A word for the lines `decisions --open` leaves out of a record, or nothing when it leaves none out."""
+    return f"({rec.closed} more since settled, not shown)" if rec.closed else ""
+
+
+def record_lines(B, pairs, counts=None, still=False):
     """Decision records as `show` and `decisions` print them: the id, how many open cards name it (counts given),
-    the title, the path, then what it left open. pairs: [(id, Record or None)]."""
+    the title, the path, then what it left open; with still, only what is still open of that. pairs: [(id, Record
+    or None)]."""
     out = []
     w = max([4] + [len(i) for i, _ in pairs]) + 2
     for ident, rec in pairs:
@@ -880,10 +921,12 @@ def record_lines(B, pairs, counts=None):
         out.append(f"  {P.pad(ident, w, 'bold')}{P(n, 'dim')}{P.inline(rec.title, 'bold')}")
         pad = " " * (w + 2 + len(n))
         out.append(pad + P(B.record_path(rec), "dim"))
-        text = unsettled_word(B, rec)
+        text = rec.open if still and rec.open else unsettled_word(B, rec)
         if rec.unsettled:
             out.append(pad + P(f"{B.unsettled.lower()}:", "dim"))
             out += [(pad + "  " + P.inline(ln)).rstrip() for ln in text.split("\n")]
+            if still and rec.closed:
+                out.append(pad + "  " + P(since_settled(rec), "dim"))
         else:
             out.append(pad + P(f"{B.unsettled.lower()}: {text}", "dim"))
     return out
@@ -904,10 +947,11 @@ def card_json(B, c, records=False):
 
 
 def record_json(ident, rec, cards=None):
-    """A decision record as JSON: unsettled is null when the record has no such section, "" when it is empty;
-    found is false (and the rest empty) when there is no such record; cards: the open cards naming it, when given."""
+    """A decision record as JSON: unsettled is null when the record has no such section, "" when it is empty; open
+    is unsettled less the lines since settled; found is false (and the rest empty) when there is no such record;
+    cards: the open cards naming it, when given."""
     out = {"id": ident, "found": rec is not None, "title": rec.title if rec else "", "path": rec.path if rec else "",
-           "unsettled": rec.unsettled if rec else None}
+           "unsettled": rec.unsettled if rec else None, "open": rec.open if rec else None}
     if cards is not None:
         out["cards"] = cards
     return out
@@ -975,15 +1019,17 @@ def md_card(B, c, brief=False):
     return "\n".join(out)
 
 
-def md_record(B, ident, rec, level, count=None):
+def md_record(B, ident, rec, level, count=None, still=False):
     """A decision record as a Markdown section: its heading, its path (and how many open cards name it), what it left
-    open."""
+    open; with still, only what is still open of that."""
     if rec is None:
         where = (f"no such record in `{B.decisions_dir()}`" if B.decisions_path is not None
                  else f"no [decisions] table in {SETTINGS} says where records are")
         return f"{'#' * level} {ident}\n\n({where})"
     n = f"; {count} open card(s) name it" if count is not None else ""
     head = f"{'#' * level} {ident}: {rec.title}\n\n`{B.record_path(rec)}`{n}. {B.unsettled}:"
+    if still and rec.open:
+        return head + f"\n\n{_demote(rec.open, level)}" + (f"\n\n{since_settled(rec)}" if rec.closed else "")
     return head + (f"\n\n{_demote(rec.unsettled, level)}" if rec.unsettled else f" {unsettled_word(B, rec)}")
 
 
@@ -1055,20 +1101,20 @@ def cmd_decisions(a):
     for c in sorted(B.cards.values(), key=B.sort_key):
         for r in c.decisions if c.open else ():
             naming.setdefault(r, []).append(c.id)
-    shown = [r for r in recs.values() if r.unsettled or not a.open]
+    shown = [r for r in recs.values() if r.open or not a.open]
     counts = {r: len(ids) for r, ids in naming.items()}
     if FMT == "json":
         return print_json([record_json(r.id, r, naming.get(r.id, [])) for r in shown])
     if FMT == "markdown":
-        print("\n\n".join(md_record(B, r.id, r, 3, counts.get(r.id, 0)) for r in shown))
+        print("\n\n".join(md_record(B, r.id, r, 3, counts.get(r.id, 0), a.open) for r in shown))
         return
-    out = record_lines(B, [(r.id, r) for r in shown], counts)
+    out = record_lines(B, [(r.id, r) for r in shown], counts, a.open)
     print("\n".join(out))
-    left = sum(bool(r.unsettled) for r in recs.values())
+    left = sum(bool(r.open) for r in recs.values())
     missing = sum(r.unsettled is None for r in recs.values())
     print(P(f"\n{len(shown)} record(s) shown of {len(recs)} in {B.decisions_dir()}; {left} with something "
             f"{B.unsettled.lower()}, {missing} with no \"{B.unsettled}\" section"
-            + ("" if a.open else f" (--open: only those with something {B.unsettled.lower()})"), "dim"))
+            + ("" if a.open else " (--open: only those, and only what is still open of each)"), "dim"))
 
 
 def cmd_pick(a):
@@ -2812,8 +2858,11 @@ def build(prog=None):
                    "Every decision record in the folder todo.toml's [decisions] table names: its id, how many open "
                    "cards name it, its title and path, and the text of its \"Not settled\" section (the heading "
                    "[decisions] unsettled names), or a word saying nothing was left open (the section is empty or says Nothing) or "
-                   f"missing (nobody wrote it down). `{HOST.name} list --decision ID` lists the cards naming one.")
-    p.add_argument("--open", action="store_true", help="only the records that left something open: a section with text")
+                   f"missing (nobody wrote it down). `{HOST.name} list --decision ID` lists the cards naming one. A line "
+                   "of that section whose last sentence begins \"Settled by\" ([decisions] settled) has since been "
+                   "settled: --open leaves it out, and a record with no other line.")
+    p.add_argument("--open", action="store_true",
+                   help="only what is still open: the records with a line not since settled, and those lines")
     p.set_defaults(func=cmd_decisions)
 
     p = sub_parser("check", "every card and annotation well formed, ids unique, links resolve (exit 1 if not)")
