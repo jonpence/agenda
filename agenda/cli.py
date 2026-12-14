@@ -298,7 +298,8 @@ class Item:
 
 class Record:
     """A decision record: its id, path, title, and the text of its section saying what it left open (`unsettled`:
-    None when it has no such section, "" when the section is there and empty: nothing was left open)."""
+    None when it has no such section, "" when the section is there and empty or says only "Nothing." or "None.":
+    nothing was left open)."""
 
     def __init__(self, ident, path, title, unsettled):
         self.id, self.path, self.title, self.unsettled = ident, path, title, unsettled
@@ -323,6 +324,8 @@ class Record:
                 buf.append(ln)
         if buf is not None:
             unsettled = "\n".join(buf).strip()
+        if unsettled is not None and unsettled.rstrip(".").casefold() in ("nothing", "none"):
+            unsettled = ""                                         # a record may say so in a word
         return cls(ident, path, title, unsettled)
 
 
@@ -859,7 +862,7 @@ def unsettled_word(B, rec):
     """What a record left open, in a word when there is no text: the section is missing, or there and empty."""
     if rec.unsettled is None:
         return f'(not written: the record has no "{B.unsettled}" section)'
-    return rec.unsettled or "(nothing: the section is empty)"
+    return rec.unsettled or "(nothing was left open)"
 
 
 def record_lines(B, pairs, counts=None):
@@ -2808,7 +2811,7 @@ def build(prog=None):
     p = sub_parser("decisions", "every decision record: its id, how many open cards name it, its title, what it left open",
                    "Every decision record in the folder todo.toml's [decisions] table names: its id, how many open "
                    "cards name it, its title and path, and the text of its \"Not settled\" section (the heading "
-                   "[decisions] unsettled names), or a word saying the section is empty (nothing was left open) or "
+                   "[decisions] unsettled names), or a word saying nothing was left open (the section is empty or says Nothing) or "
                    f"missing (nobody wrote it down). `{HOST.name} list --decision ID` lists the cards naming one.")
     p.add_argument("--open", action="store_true", help="only the records that left something open: a section with text")
     p.set_defaults(func=cmd_decisions)

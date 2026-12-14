@@ -1280,7 +1280,7 @@ def test_show_prints_each_record_with_what_it_left_open(decided, capsys):
     assert "decision records:" not in run(capsys, "show", "--dir", d, "T-2")[1]
     run(capsys, "edit", "--dir", d, "T-2", "--add", "decisions=0044", "--next")
     out = run(capsys, "next", "--dir", d)[1]                               # next and pick print it with the card
-    assert "0044  A title without its number" in out and "not settled: (nothing: the section is empty)" in out
+    assert "0044  A title without its number" in out and "not settled: (nothing was left open)" in out
 
     md = run(capsys, "show", "--dir", d, "T-1", "--format", "markdown")[1]
     assert "- decisions: 0039, 0043" in md
@@ -1382,7 +1382,7 @@ def test_list_by_decision_and_every_record_from_its_side(decided, capsys):
     assert "  0043    1 open card(s)  Work has one front door" in lines
     assert "  0044    0 open card(s)  A title without its number" in lines              # named by none: listed
     assert " " * 26 + 'not settled: (not written: the record has no "Not settled" section)' in lines
-    assert " " * 26 + "not settled: (nothing: the section is empty)" in lines
+    assert " " * 26 + "not settled: (nothing was left open)" in lines
     assert "3 record(s) shown of 3 in" in out and "1 with something not settled, 1 with no" in out
     rc, out = run(capsys, "decisions", "--dir", d, "--open")
     assert "0039" in out and "0043" not in out and "0044" not in out and "1 record(s) shown of 3" in out
@@ -1436,3 +1436,11 @@ def test_move_keeps_records_both_backlogs_read_and_notes_the_others(decided, tmp
     assert rc == 0 and "warning: decision records" in out
     for b in (d, same, other, plain):
         assert T.Backlog(b).check() == [], b
+
+
+@pytest.mark.parametrize("body, left", [("Nothing.", ""), ("none", ""), ("NOTHING", ""), ("", ""),
+                                        ("Nothing is certain.", "Nothing is certain."), ("- the numbers", "- the numbers")])
+def test_a_record_that_says_nothing_in_a_word_left_nothing_open(tmp_path, body, left):
+    p = tmp_path / "0001-a-record.md"
+    p.write_text(f"# 0001: A record\n\nWhat was decided.\n\n## Not settled\n\n{body}\n", encoding="utf-8")
+    assert T.Record.load(str(p), "0001").unsettled == left

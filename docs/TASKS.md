@@ -157,7 +157,7 @@ things, and `show` and `decisions` tell them apart:
 | The record | What is printed |
 |---|---|
 | has the section, with text | the text |
-| has the section, empty | `(nothing: the section is empty)`: nothing was left open |
+| has the section, empty or saying only "Nothing." or "None." | `(nothing was left open)` |
 | has no such section | `(not written: the record has no "Not settled" section)`: nobody wrote it down |
 
 Give the field with `new --decisions 0039,0043` (or `0039 0043`, or `decisions` in a `--from-file` card), and change

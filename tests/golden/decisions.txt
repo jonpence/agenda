@@ -8,6 +8,6 @@
                           not settled: (not written: the record has no "Not settled" section)
   0003    0 open card(s)  The third
                           docs/decisions/0003-the-third.md
-                          not settled: (nothing: the section is empty)
+                          not settled: (nothing was left open)
 
 3 record(s) shown of 3 in <owner>/docs/decisions; 1 with something not settled, 1 with no "Not settled" section (--open: only those with something not settled)
