@@ -1,0 +1,45 @@
+[
+  {
+    "id": "T-2",
+    "name": "",
+    "title": "Build on two decisions",
+    "kind": "T",
+    "priority": 3,
+    "status": "open",
+    "created": "2026-01-02",
+    "started": "",
+    "done": "",
+    "next": false,
+    "size": "",
+    "needs": "",
+    "depends": [],
+    "relates": [
+      "T-1"
+    ],
+    "decisions": [
+      "0001",
+      "0002"
+    ],
+    "files": [],
+    "blocked_by": [],
+    "claims": [],
+    "path": "<backlog>/T-2.md",
+    "body": "## Description\n\nPer the first.\n\n## Acceptance criteria\n\n- it is built\n\n## Notes",
+    "records": [
+      {
+        "id": "0001",
+        "found": true,
+        "title": "The first",
+        "path": "<owner>/docs/decisions/0001-the-first.md",
+        "unsettled": "- how many\n- **when**, after 2026-01-02"
+      },
+      {
+        "id": "0002",
+        "found": true,
+        "title": "The second",
+        "path": "<owner>/docs/decisions/0002-the-second.md",
+        "unsettled": null
+      }
+    ]
+  }
+]

@@ -81,14 +81,15 @@ a list says what each card is. Cards are still referred to by id (`docs/TASKS.md
 |---|---|
 | `next` | start a session: the last handoff, then the cards it marked do-this-next |
 | `pick` | the card to do now: most urgent, oldest first, not blocked, not taken, a kind an agent may do; `--claim` takes it, so two agents never pick one card |
-| `show ID...` | a card in full, its related cards both ways, the annotations naming it |
+| `show ID...` | a card in full, its related cards both ways, the decision records it names with what each left open, the annotations naming it |
 | `list` | one line per card, with filters |
 | `new`, `done`, `edit` | write, close and change cards (`new --from-file`: many at once, linked by keys) |
 | `annotate`, `notes` | notes over several cards: how they interact, where to start |
 | `handoff` | end a session: a pinned note the next `next` prints first |
 | `move` | carry cards to another backlog, leaving stubs |
 | `brief` | a card as the prompt for an agent you start, with its write set |
-| `check` | validate the backlog (for CI): fields, links, names |
+| `decisions` | every decision record cards may name: how many open cards name it, what it left open (`--open`: only those) |
+| `check` | validate the backlog (for CI): fields, links, names, decision records |
 | `init`, `import` | make a backlog; convert a Markdown one |
 
 Reading commands take `--format table|wide|markdown|json` and `--color auto|always|never`; plain output is stable

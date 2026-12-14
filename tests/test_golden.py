@@ -80,3 +80,58 @@ def test_plain_output_is_unchanged(backlog, name, capsys, monkeypatch):
     with open(path, encoding="utf-8", newline="") as f:
         assert out == f.read(), (f"todo {' '.join(VIEWS[name])} changed: compare with {path}; regenerate only for a "
                                  "deliberate change (AGENDA_UPDATE_GOLDEN=1, see this file's docstring)")
+
+
+# Decision records (todo.toml [decisions]): a backlog of its own, so the views above are unchanged by them.
+RECORD_VIEWS = {
+    "decisions_show": ["show", "T-2"],
+    "decisions_show_brief": ["show", "T-2", "--brief"],
+    "decisions_show_markdown": ["show", "T-2", "--format", "markdown"],
+    "decisions_show_json": ["show", "T-2", "--format", "json"],
+    "decisions": ["decisions"],
+    "decisions_open_markdown": ["decisions", "--open", "--format", "markdown"],
+    "decisions_json": ["decisions", "--format", "json"],
+}
+RECORDS = {
+    "0001-the-first.md": "# 0001: The first\n\n## Decision\n\nThis.\n\n## Not settled\n\n- how many\n- **when**, after 2026-01-02\n\n## Consequences\n\nNo.\n",
+    "0002-the-second.md": "# 0002: The second\n\n## Decision\n\nThat.\n",
+    "0003-the-third.md": "# The third\n\n## Not settled\n\n## Consequences\n",
+    "README.md": "# Records\n",
+}
+
+
+@pytest.fixture(scope="module")
+def decided(tmp_path_factory):
+    owner = tmp_path_factory.mktemp("golden_decisions")
+    d = str(owner / "todo")
+    os.makedirs(owner / "docs" / "decisions")
+    for name, text in RECORDS.items():
+        (owner / "docs" / "decisions" / name).write_text(text, encoding="utf-8", newline="\n")
+    assert T.main(["init", "--dir", d, "--name", "golden", "--kind", "T=engineering"]) == 0
+    with open(os.path.join(d, "todo.toml"), "a", encoding="utf-8", newline="\n") as f:
+        f.write('\n[decisions]\npath = "../docs/decisions"\n')
+    for argv in (["new", "T", "Another", "--decisions", "0001", "--date", "2026-01-03"],
+                 ["new", "T", "Build on two decisions", "--decisions", "0001,0002", "--relates", "T-1",
+                  "--date", "2026-01-02", "--description", "Per the first.", "--accept", "it is built"]):
+        assert T.main(argv[:1] + ["--dir", d] + argv[1:]) == 0, argv
+    return d
+
+
+@pytest.mark.parametrize("name", list(RECORD_VIEWS))
+def test_decision_record_output_is_unchanged(decided, name, capsys, monkeypatch):
+    monkeypatch.delenv("AGENDA_COLOR", raising=False)
+    monkeypatch.delenv("AGENDA_FORMAT", raising=False)
+    capsys.readouterr()
+    assert T.main(RECORD_VIEWS[name] + ["--dir", decided]) == 0
+    out = _normal(capsys.readouterr().out, decided)
+    owner = os.path.dirname(decided)
+    for form in (owner.replace("\\", "\\\\"), owner):
+        out = out.replace(form, "<owner>")
+    out = out.replace("<owner>\\\\", "<owner>/").replace("\\\\", "/").replace("<owner>\\", "<owner>/")
+    out = out.replace("<owner>/docs\\decisions", "<owner>/docs/decisions")
+    path = os.path.join(GOLDEN, f"{name}.txt")
+    if os.environ.get("AGENDA_UPDATE_GOLDEN"):
+        with open(path, "w", encoding="utf-8", newline="\n") as f:
+            f.write(out)
+    with open(path, encoding="utf-8", newline="") as f:
+        assert out == f.read(), f"agenda {' '.join(RECORD_VIEWS[name])} changed: compare with {path}"

@@ -14,6 +14,7 @@
     "needs": "",
     "depends": [],
     "relates": [],
+    "decisions": [],
     "files": [
       "myproject/todo.py"
     ],
@@ -37,6 +38,7 @@
     "needs": "",
     "depends": [],
     "relates": [],
+    "decisions": [],
     "files": [],
     "blocked_by": [],
     "claims": [],
@@ -62,6 +64,7 @@
     "relates": [
       "U-1"
     ],
+    "decisions": [],
     "files": [],
     "blocked_by": [
       "T-1"
@@ -85,6 +88,7 @@
     "needs": "",
     "depends": [],
     "relates": [],
+    "decisions": [],
     "files": [],
     "blocked_by": [],
     "claims": [],

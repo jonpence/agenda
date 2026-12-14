@@ -1,0 +1,34 @@
+### T-2: Build on two decisions
+
+kind T (engineering) · priority 3 (normal) · open · created 2026-01-02
+- relates to: T-1
+- decisions: 0001, 0002
+
+#### Description
+
+Per the first.
+
+#### Acceptance criteria
+
+- it is built
+
+#### Notes
+
+#### Related cards
+
+| id | marks | P | created | size | title | |
+|---|---|---|---|---|---|---|
+| T-1 |  | P3 | 2026-01-03 |  | Another | relates |
+
+#### Decision records
+
+##### 0001: The first
+
+`docs/decisions/0001-the-first.md`. Not settled:
+
+- how many
+- **when**, after 2026-01-02
+
+##### 0002: The second
+
+`docs/decisions/0002-the-second.md`. Not settled: (not written: the record has no "Not settled" section)

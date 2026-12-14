@@ -1,0 +1,31 @@
+[
+  {
+    "id": "0001",
+    "found": true,
+    "title": "The first",
+    "path": "<owner>/docs/decisions/0001-the-first.md",
+    "unsettled": "- how many\n- **when**, after 2026-01-02",
+    "cards": [
+      "T-2",
+      "T-1"
+    ]
+  },
+  {
+    "id": "0002",
+    "found": true,
+    "title": "The second",
+    "path": "<owner>/docs/decisions/0002-the-second.md",
+    "unsettled": null,
+    "cards": [
+      "T-2"
+    ]
+  },
+  {
+    "id": "0003",
+    "found": true,
+    "title": "The third",
+    "path": "<owner>/docs/decisions/0003-the-third.md",
+    "unsettled": "",
+    "cards": []
+  }
+]

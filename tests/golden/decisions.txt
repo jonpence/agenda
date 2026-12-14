@@ -1,0 +1,13 @@
+  0001    2 open card(s)  The first
+                          docs/decisions/0001-the-first.md
+                          not settled:
+                            - how many
+                            - **when**, after 2026-01-02
+  0002    1 open card(s)  The second
+                          docs/decisions/0002-the-second.md
+                          not settled: (not written: the record has no "Not settled" section)
+  0003    0 open card(s)  The third
+                          docs/decisions/0003-the-third.md
+                          not settled: (nothing: the section is empty)
+
+3 record(s) shown of 3 in <owner>/docs/decisions; 1 with something not settled, 1 with no "Not settled" section (--open: only those with something not settled)

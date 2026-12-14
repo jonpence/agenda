@@ -3,9 +3,9 @@
 How a repository keeps its task cards as files, and how `agenda` finds, sorts, picks, links and annotates them, so an
 agent starts on the right task without reading the whole backlog.
 
-Contents: 1 For an agent starting a session · 2 The backlog · 3 A card · 4 Annotations · 5 Commands (5.1 many cards
-at once, 5.2 moving cards, 5.3 a card as an agent's prompt, 5.4 who is working on what) · 6 Importing a Markdown backlog · 7 Finding the backlog
-· 8 Inside another program
+Contents: 1 For an agent starting a session · 2 The backlog · 3 A card (3.1 decision records) · 4 Annotations ·
+5 Commands (5.1 many cards at once, 5.2 moving cards, 5.3 a card as an agent's prompt, 5.4 who is working on what,
+5.5 decision records) · 6 Importing a Markdown backlog · 7 Finding the backlog · 8 Inside another program
 
 ---
 
@@ -75,6 +75,10 @@ U = { name = "needs the user", agent = false }
 
 [brief]                    # optional: `agenda brief` (5.3)
 file = "docs/AGENT_BRIEF.md"   # the agent brief, relative to the folder above the backlog (default tools/AGENT_BRIEF.md)
+
+[decisions]                # optional: where the decision records cards name are (3.1)
+path = "../docs/decisions"     # relative to the backlog folder
+unsettled = "Not settled"      # the heading of a record's section saying what it left open (this is the default)
 ```
 
 `agenda init --kind T="engineering" --user-kind U` writes it. Kinds belong to the backlog, not the tool: a repository uses
@@ -100,6 +104,7 @@ size = "M"                 # S, M, L, S-M, ...: how much work
 needs = "routine"          # routine | design: what it asks of whoever does it (below); unset says nothing
 depends = ["T-1"]          # must be done first: `pick` leaves the card out while any is open
 relates = ["T-5"]          # related; `show` lists links both ways
+decisions = ["0039"]       # optional: the decision records it rests on (3.1); written only when not empty
 files = ["common/x.txt"]   # relevant files
 +++
 
@@ -135,6 +140,32 @@ file is still named by the id, and a card is not looked up by its name. Give it 
 `new` refuses a name of the wrong form or one an open card has; `check` reports both, whatever wrote the card. A
 closed card's name may be given again.
 
+### 3.1 Decision records
+
+A repository may keep architecture decision records beside its backlog, one Markdown file each. A card that rests
+on some names them in its `decisions` field, so whoever opens the card sees what was settled, and what was left
+open, without having to remember that a record exists: a settled thing is not decided again because everyone forgot.
+
+The feature is on when `todo.toml` has a `[decisions]` table (2); without one nothing about it shows, and a card that
+names records fails `check`. Its `path` is the records' folder, relative to the backlog folder. A record is a file
+there whose name is an id of digits followed by a hyphen (`0039-a-posting-carries-directions.md`, id `0039`); other
+files (a `README.md`) are not records. Its title is its first `# ` heading, less a leading `0039: `. What it left
+open is the text of its section headed `Not settled` (or the heading `unsettled` names), at any level: the lines
+from that heading to the next heading of the same or a higher level, trimmed. That section says one of three
+things, and `show` and `decisions` tell them apart:
+
+| The record | What is printed |
+|---|---|
+| has the section, with text | the text |
+| has the section, empty | `(nothing: the section is empty)`: nothing was left open |
+| has no such section | `(not written: the record has no "Not settled" section)`: nobody wrote it down |
+
+Give the field with `new --decisions 0039,0043` (or `0039 0043`, or `decisions` in a `--from-file` card), and change
+it as `relates` is changed: `edit ID --add decisions=0039`, `--remove decisions=0039`, `--set 'decisions=["0039"]'`
+(`--set decisions=` clears it). Each refuses an id that is not a record, and a backlog with no `[decisions]` table.
+The field is written only when it is not empty, so cards from before it are unchanged on disk; `--format json` has
+it as `decisions` (`[]` when unset).
+
 ## 4. Annotations
 
 `notes/N-<n>.md`: front matter `id`, `title`, `created`, `author`, `cards` (the ids it is about, possibly none),
@@ -151,9 +182,9 @@ is replaced (`agenda edit N-4 --no-pin`). Annotations are never deleted: they ar
 |---|---|
 | `pick [--kind K...] [-n N] [--brief] [--blocked] [--any-kind] [--active] [--routine] [--claim [--who NAME]]` | The most urgent open card (priority 1 first), oldest first among equals, leaving out cards blocked by an open dependency and kinds with `agent = false`; printed in full with what follows it. `-n` lists the top N instead. Cards someone is working on are left out too, and named in a last line (`--active` includes them). `--claim [--who NAME]` takes the card picked (5.4). |
 | `next [--show] [--brief]` | Start a session: the last handoff, then the cards marked next, most urgent first (the card itself when there is one; with none marked, the card `pick` would give), then the pinned annotations and those naming the cards. With more than five marked, it says so: the mark means "start here", so keep it on a few and unmark the rest (`edit ID... --no-next`; `pick` still finds them by priority). |
-| `show ID... [--brief]` | A card (or an annotation) in full, its related cards (depends, depended on, relates; both ways) and the annotations naming it; a handoff naming it is one line, its id, date and title, since it names every card of its session and would repeat under each (`show N-<n>` prints it). `--brief`: fields, the first paragraph, the criteria. |
-| `list [--all \| --status S] [--kind K...] [--max-priority N] [--next] [--file GLOB...] [--relates ID] [--grep REGEX] [--sort priority\|date\|id]` | One line per card: id (and name, 3), marks (`*` next, `~` active, `b` blocked, `x` done, `-` dropped, `>` moved), priority, created, size, title. Default: the cards not closed (open and active) by priority, then oldest. |
-| `new KIND TITLE [--name NAME] [--priority N] [--size S] [--needs routine\|design] [--description TEXT] [--accept TEXT]... [--depends ID...] [--relates ID...] [--files PATH...] [--note TEXT] [--next] [--date D] [--dry-run]` | A card with the next free id of the kind. |
+| `show ID... [--brief]` | A card (or an annotation) in full, its related cards (depends, depended on, relates; both ways), the decision records it names (each with its title, path and what it left open; 3.1) and the annotations naming it; a handoff naming it is one line, its id, date and title, since it names every card of its session and would repeat under each (`show N-<n>` prints it). `--brief`: fields, the first paragraph, the criteria. |
+| `list [--all \| --status S] [--kind K...] [--max-priority N] [--next] [--file GLOB...] [--relates ID] [--decision ID] [--grep REGEX] [--sort priority\|date\|id]` | One line per card: id (and name, 3), marks (`*` next, `~` active, `b` blocked, `x` done, `-` dropped, `>` moved), priority, created, size, title. Default: the cards not closed (open and active) by priority, then oldest. |
+| `new KIND TITLE [--name NAME] [--priority N] [--size S] [--needs routine\|design] [--description TEXT] [--accept TEXT]... [--depends ID...] [--relates ID...] [--decisions ID,...] [--files PATH...] [--note TEXT] [--next] [--date D] [--dry-run]` | A card with the next free id of the kind. |
 | `new --from-file FILE [--dry-run]` | Many cards from a TOML file, linked by keys local to the file (5.1); `-` reads stdin. Checks the whole file first and writes nothing on any problem; prints each key with its new id. |
 | `done ID [--note TEXT] [--drop] [--date D]` | Status done (or dropped), the date, the marker cleared, a line in Notes; says which cards that unblocked, and, when it closed the last card marked next, says which card `next` starts from now. Ends every claim on the card (5.4). |
 | `edit ID... [--title T] [--priority N] [--status S] [--next \| --no-next] [--pin \| --no-pin] [--set KEY=VALUE]... [--add KEY=VALUE]... [--remove KEY=VALUE]... [--section NAME TEXT] [--append-note TEXT] [--editor]` | Change a card or an annotation. Several IDs get the same change (`edit H-3 H-7 --no-next`), checked for every ID before anything is written; each card changed prints one line. `--set` takes a TOML literal (else text); `--add`/`--remove` edit list fields; `--note` is another name for `--append-note`; TEXT may be `-` or a file (below; stdin is read once, for every ID); `--title` and `--editor` take one ID. `--status active` takes a card and `--status open` gives it back (5.4). |
@@ -162,7 +193,8 @@ is replaced (`agenda edit N-4 --no-pin`). Annotations are never deleted: they ar
 | `move ID... --to KEY\|PATH [--dry-run] [--renumber] [--date D]` | Carry cards to another backlog: their ids kept where free (else new ones), links and annotations carried, a stub left behind (5.2). |
 | `brief ID [--writes PATH...] [--read REF...] [--as NAME] [--who NAME] [--no-record]` / `brief ID --finish [NAME...]` | The card as the prompt for an agent you start: its write set, what to read, the card, the agent brief (5.3). With `--writes` it records a claim and the card becomes active; it warns when write sets overlap, and `--finish` ends claims (5.4). |
 | `notes [ID] [--full]` | The annotations, pinned first, or those naming a card. |
-| `check` | Every card and annotation well formed: front matter parses, the id matches the file, kind and priority are known, dates are `YYYY-MM-DD`, closed cards have a done date, links name real cards, a name has its form and no two open cards share one (3). Exit 1 on a problem. |
+| `decisions [--open]` | Every decision record: id, how many open cards name it, title, path, what it left open; `--open` only those with something open (5.5). |
+| `check` | Every card and annotation well formed: front matter parses, the id matches the file, kind and priority are known, dates are `YYYY-MM-DD`, closed cards have a done date, links name real cards, a name has its form and no two open cards share one (3), `decisions` names records that are there in a backlog with a `[decisions]` table whose folder exists and has no id twice (3.1); a record no card names is fine. Exit 1 on a problem. |
 | `init [--name N] [--kind K=NAME]... [--user-kind K]...` | Make a backlog, or add kinds to one. |
 | `import FILE [--date D] [--replace] [--dry-run]` | Convert a Markdown backlog (6). |
 
@@ -183,7 +215,7 @@ Bytes that are not UTF-8 are an error (exit 2), and nothing is written. From Win
 path to a pipe: the pipe encodes with `$OutputEncoding`, and where that is ASCII (5.1's own default) every
 non-ASCII character is already a `?` when it arrives.
 
-**Reading it: `--color` and `--format`** (on `pick`, `next`, `show`, `list` and `notes`):
+**Reading it: `--color` and `--format`** (on `pick`, `next`, `show`, `list`, `notes` and `decisions`):
 - `--color auto|always|never`. `auto`, the default, colours only when the output is a terminal and `NO_COLOR` is not
   set, so an agent's captured output and a pipe get plain text. Ids bold; priority 1 red, 2 yellow, 4 and 5 dim; the
   next mark `*` cyan, blocked `b` magenta, done and dropped cards dim, done green; sizes and labels dim. In titles and
@@ -197,7 +229,8 @@ non-ASCII character is already a `?` when it arrives.
 - `--format table|wide|markdown|json`. `table` is the default above. `wide` never clips a title. `markdown` prints
   lists as a table and cards and annotations as sections (their own headings nested under them), to paste into a
   document or an issue. `json` is for scripts: a card's front-matter fields as in its file (defaults filled), its
-  `body`, `path`, `blocked_by` and `claims` (the live ones, 5.4); an annotation's fields, `body` and `path`; `next` gives `{"handoff", "next",
+  `body`, `path`, `blocked_by` and `claims` (the live ones, 5.4), and in `show`, `pick` and `next` its `records` (each
+  `id`, `found`, `title`, `path` and `unsettled`: `null` when the record has no such section, `""` when it is empty; 3.1); an annotation's fields, `body` and `path`; `next` gives `{"handoff", "next",
   "annotations"}`, `pick` a list of the cards it would pick (`-n`). Neither markdown nor json is ever coloured.
 - Machine defaults without typing them (environment variables): `AGENDA_COLOR` and `AGENDA_FORMAT` (an option given wins).
 
@@ -234,7 +267,7 @@ note = "Anything else."
 ```
 
 The fields are `agenda new`'s: `key`, `kind`, `title`, `name`, `priority`, `size`, `needs`, `description`, `accept`,
-`depends`, `relates`, `files`, `note`, `next`, `date`; a card's own value wins over `[defaults]`.
+`depends`, `relates`, `decisions`, `files`, `note`, `next`, `date`; a card's own value wins over `[defaults]`.
 `agenda new --from-file FILE` checks the whole file first and writes nothing (exit 2, every problem listed) on: TOML
 that does not parse, an unknown key or a value of the wrong type, a card without a title or kind, a kind or priority
 the backlog does not have, a key used twice or shaped like an id, a name of the wrong form or one an open card or
@@ -272,6 +305,10 @@ What it does, in order:
   `cards` the moved ones' new ids, its text carried as above and a line saying where it came from (and which of its
   cards stayed). The original stays (annotations are history) with a line naming its copy; it is unpinned when all
   its cards moved, and the copy keeps the pin. Handoffs are not copied: they belong to the session that wrote them.
+- **Decision records.** A moved card keeps the record ids its `decisions` names when the target's `[decisions]`
+  folder holds the same file for each (two backlogs of one repository reading one folder). Any other id would name a
+  different record there, or none, so it is taken out of the field and written as a line in the card's Notes (the
+  id, title and path, as `KEY:ID` links are), and the move prints a warning listing them.
 - **Stubs.** Each moved card's file in the source becomes a stub: same id and title, status `moved`, the date as
   `done`, and one line, `Moved to KEY:ID on DATE:` and the command that shows it there (`agenda show ID --dir "<folder>"`). Old references (in commits,
   handoffs, other cards' text) still lead somewhere, and the old id is never given out again.
@@ -296,7 +333,7 @@ agenda brief T-24 --writes src/encounter/ tests/test_encounter.py
 |---|---|
 | `# Task: ID title` | who the agent works for (the backlog's owner and its folder) and that the coordinator owns the plan, the shared files, the backlog and the commits |
 | `## Your write set` | the `--writes` paths (files, folders, globs), relative to the folder the backlog belongs to (the one above it); without any, a line telling the agent to ask for its write set first |
-| `## Read first` | references, never copies: the `--read` ones first, then what the card's text names. A Markdown document (`DESIGN.md 8`) is looked up by name under the owner's folder (`.git`, `node_modules`, `.venv` and `__pycache__` skipped) and given with its section (`docs/DESIGN.md section 8`), or marked not found; backticked paths that exist; then the card's `files`. Each file once. A host program (8) may name its own documents by a command instead. |
+| `## Read first` | references, never copies: the `--read` ones first, then the decision records the card names (3.1), then what the card's text names. A Markdown document (`DESIGN.md 8`) is looked up by name under the owner's folder (`.git`, `node_modules`, `.venv` and `__pycache__` skipped) and given with its section (`docs/DESIGN.md section 8`), or marked not found; backticked paths that exist; then the card's `files`. Each file once. A host program (8) may name its own documents by a command instead. |
 | `## The card` | the card as `show` prints it, its headings nested one level down: fields, text, related cards, the annotations naming it (handoffs left out: they are the coordinator's) |
 | `## The agent brief` | the repository's agent brief: the file `todo.toml` names (`[brief] file`, 2), else `tools/AGENT_BRIEF.md`; less its title and opening (everything before its first `## ` heading, which speaks to the coordinator): paths, what the agent may write, validation, the report format. Without one, a short generic set of the same rules |
 
@@ -344,6 +381,20 @@ never do (outside git it is the backlog's folder). A claim lapses 24 hours after
 session that died does not hold a card forever; the `active` in the card file does not lapse, and its date shows
 how old it is. Give such a card back with `edit ID --status open`. A backlog with active cards needs this version
 of the tool wherever it is checked: an older `check` rejects the status and the field.
+
+### 5.5 Decision records from their side: list --decision and decisions
+
+`show` puts a card's records in front of whoever opens it (3.1). The other way round:
+
+```bash
+agenda list --decision 0039      # the open cards that name record 0039 (--all: closed ones too)
+agenda decisions                 # every record: id, open cards naming it, title, path, what it left open
+agenda decisions --open          # only the records that left something open: what is still to be decided
+```
+
+`decisions` lists every record in the folder, those no card names included (with `0 open card(s)`); closed cards are
+not counted. `--open` keeps the records whose section has text, leaving out an empty section (nothing left open) and
+a missing one. It takes `--format markdown|json` like the other reading commands.
 
 ## 6. Importing a Markdown backlog
 

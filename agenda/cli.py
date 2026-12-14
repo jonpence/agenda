@@ -23,7 +23,8 @@ import tomllib
 FENCE = "+++"
 SETTINGS = "todo.toml"
 CARD_FIELDS = ["id", "name", "title", "kind", "priority", "status", "created", "started", "done", "next", "size",
-               "needs", "depends", "relates", "files"]
+               "needs", "depends", "relates", "decisions", "files"]
+OMIT_EMPTY = ("decisions",)   # fields written only when not empty, so cards from before them do not change on disk
 # A card's short name, shown beside its id: two to four words of lower-case letters and digits joined by hyphens
 # (known-ways). Optional, and never what anything refers to a card by: ids are, and the file is named by the id.
 NAME_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+){1,3}")
@@ -31,6 +32,11 @@ NAME_FORM = "two to four words of a-z and 0-9 joined by hyphens, as in known-way
 # What a card needs of whoever does it. routine: it follows what is there and its criteria can be checked.
 # design: it has a choice in it that is not settled. Unset says nothing, and `pick --routine` leaves it out.
 NEEDS = ("routine", "design")
+# Decision records (todo.toml [decisions]): Markdown files in a folder, each named by an id of digits and a hyphen
+# (0039-a-posting-carries-directions.md). Its title is its first `# ` heading less a leading `0039: `; the section
+# headed `unsettled` (default "Not settled") says what it left open. A card names records in its field `decisions`.
+RECORD_RE = re.compile(r"^(\d+)-.*\.md$")
+UNSETTLED = "Not settled"
 NOTE_FIELDS = ["id", "title", "created", "author", "cards", "pinned", "handoff"]
 # active: someone is working on it (not closed: it still blocks what depends on it); moved: a stub `move` left
 STATUSES = ("open", "active", "done", "dropped", "moved")
@@ -62,15 +68,17 @@ Task cards for a repository: one Markdown file per card, sorted, picked, linked 
     {n} move ID... --to {to}  carry cards to another backlog: new ids there, links rewritten, stubs left behind
     {n} brief ID --writes P  a card as an agent's prompt: write set, what to read, the agent brief (overlaps warned)
     {n} notes [ID]           the annotations, pinned first
+    {n} decisions [--open]   the decision records cards name: how many open cards name each, what each left open
     {n} check                every card well formed, ids unique, links resolve (exit 1 if not)
     {n} init                 make a backlog: a folder with todo.toml
     {n} import FILE          convert a Markdown backlog (`### ID Title` cards) into cards
 
 The backlog is a folder: todo.toml (its name, kinds, priorities), one `<ID>.md` per card, and notes/ with the
 annotations (`N-<n>.md`). A card is Markdown with TOML front matter between `+++` lines (id, title, kind, priority,
-status, created, done, next, size, needs, depends, relates, files; and name, optional) and the sections Description,
-Acceptance criteria and Notes, so it reads in a text editor and diffs in git. No database. Priority 1 is the most
-urgent.
+status, created, done, next, size, needs, depends, relates, files; and name and decisions, optional) and the sections
+Description, Acceptance criteria and Notes, so it reads in a text editor and diffs in git. No database. Priority 1 is
+the most urgent. decisions names decision records (todo.toml [decisions] says where they are), which show prints with
+what each left open.
 
 Reading it: pick, next, show, list and notes take --color auto|always|never (auto: colour only on a terminal, NO_COLOR
 unset) and --format table|wide|markdown|json; ${color} and ${format} set the defaults.
@@ -242,7 +250,8 @@ class Item:
         return cls(path, meta, text[end + len(FENCE) + 2:].strip("\n"))
 
     def save(self, order):
-        keys = [k for k in order if k in self.meta and self.meta[k] not in (None, "")]
+        keys = [k for k in order if k in self.meta and self.meta[k] not in (None, "")
+                and not (k in OMIT_EMPTY and self.meta[k] == [])]
         keys += sorted(k for k in self.meta if k not in order)
         text = FENCE + "\n" + "".join(f"{k} = {_val(self.meta[k])}\n" for k in keys) + FENCE + "\n"
         if self.body.strip():
@@ -256,8 +265,8 @@ class Item:
         if meta is None:
             raise AttributeError(k)
         defaults = {"name": "", "title": "", "kind": "", "priority": 3, "status": "open", "created": "", "started": "",
-                    "done": "", "next": False, "size": "", "needs": "", "depends": [], "relates": [], "files": [],
-                    "author": "", "cards": [],
+                    "done": "", "next": False, "size": "", "needs": "", "depends": [], "relates": [], "decisions": [],
+                    "files": [], "author": "", "cards": [],
                     "pinned": False, "handoff": False}
         if k == "id":
             return meta.get("id", os.path.splitext(os.path.basename(self.path))[0])
@@ -287,6 +296,36 @@ class Item:
         self.set_section("Notes", (old + "\n\n" if old else "") + text)
 
 
+class Record:
+    """A decision record: its id, path, title, and the text of its section saying what it left open (`unsettled`:
+    None when it has no such section, "" when the section is there and empty: nothing was left open)."""
+
+    def __init__(self, ident, path, title, unsettled):
+        self.id, self.path, self.title, self.unsettled = ident, path, title, unsettled
+
+    @classmethod
+    def load(cls, path, ident, heading=UNSETTLED):
+        with open(path, encoding="utf-8-sig") as f:
+            text = f.read().replace("\r\n", "\n")
+        title, buf, level, unsettled, fence = "", None, 0, None, False
+        for ln in text.split("\n"):
+            if ln.lstrip().startswith("```"):
+                fence = not fence
+            m = None if fence else re.match(r"^(#{1,6})\s+(.+?)\s*$", ln)
+            if m and buf is not None and len(m.group(1)) <= level:
+                unsettled, buf = "\n".join(buf).strip(), None       # the next heading of its level or higher
+            if m and not title and len(m.group(1)) == 1:
+                title = re.sub(rf"^{re.escape(ident)}\s*:\s*", "", m.group(2))
+            if m and unsettled is None and buf is None and m.group(2).casefold() == heading.casefold():
+                buf, level = [], len(m.group(1))
+                continue
+            if buf is not None:
+                buf.append(ln)
+        if buf is not None:
+            unsettled = "\n".join(buf).strip()
+        return cls(ident, path, title, unsettled)
+
+
 # --- the backlog ----------------------------------------------------------------------------------------------------
 
 class Backlog:
@@ -309,6 +348,18 @@ class Backlog:
         if not isinstance(self.brief_file, str) or os.path.isabs(self.brief_file):
             raise TodoError(f"{path}: [brief] file must be a path relative to the folder above the backlog "
                             '(file = "docs/AGENT_BRIEF.md")')
+        dec = s.get("decisions")
+        self.decisions_path, self.unsettled = None, UNSETTLED          # None: no [decisions] table, the feature off
+        if dec is not None:
+            bad = [k for k in dec if k not in ("path", "unsettled")] if isinstance(dec, dict) else []
+            if (not isinstance(dec, dict) or not isinstance(dec.get("path"), str) or not dec["path"]
+                    or not isinstance(dec.get("unsettled", ""), str) or bad):
+                raise TodoError(f"{path}: [decisions] takes path, the folder of the decision records relative to the "
+                                'backlog (path = "../docs/decisions"), and unsettled, the heading of what a record '
+                                f'left open (default "{UNSETTLED}")' + (f"; not {', '.join(bad)}" if bad else ""))
+            self.decisions_path = dec["path"]
+            self.unsettled = dec.get("unsettled") or UNSETTLED
+        self._records = None   # read when asked for: records()
         self.key = ""          # the key naming it, when a command needs one (move: backlog_key)
         self.cards, self.notes, self.problems = {}, {}, []
         self._checkout = self._claims = None      # found when asked for: checkout_of(), live_claims()
@@ -342,8 +393,66 @@ class Backlog:
         if self.brief_file:
             lines += ["", f"[brief]                    # `{HOST.name} brief`: the agent brief it appends, relative to "
                       "the folder above the backlog", f"file = {_val(self.brief_file)}"]
+        if self.decisions_path is not None:
+            lines += ["", "[decisions]                # the decision records cards name (`decisions`), relative to "
+                      "the backlog", f"path = {_val(self.decisions_path)}"]
+            if self.unsettled != UNSETTLED:
+                lines.append(f"unsettled = {_val(self.unsettled)}")
         with open(os.path.join(self.root, SETTINGS), "w", encoding="utf-8", newline="\n") as f:
             f.write("\n".join(lines) + "\n")
+
+    # --- decision records -----------------------------------------------------------------------------------------
+    def decisions_dir(self):
+        """The folder of the decision records, or None when todo.toml has no [decisions] table."""
+        if self.decisions_path is None:
+            return None
+        return os.path.normpath(os.path.join(self.root, self.decisions_path))
+
+    def records(self):
+        """{id: Record} of the decision records, by id ({} with no [decisions] table or no folder); read once. Two
+        files with one id: the first by name is kept, and record_problems() says so."""
+        if self._records is None:
+            self._records, self._record_problems = {}, []
+            folder = self.decisions_dir()
+            if folder is not None and not os.path.isdir(folder):
+                self._record_problems.append(f"{SETTINGS} [decisions] path {self.decisions_path!r}: {folder} is not "
+                                             "a folder")
+            for p in sorted(glob.glob(os.path.join(folder, "*.md"))) if folder and os.path.isdir(folder) else ():
+                m = RECORD_RE.match(os.path.basename(p))
+                if not m:
+                    continue          # a README.md or the like beside the records
+                if m.group(1) in self._records:
+                    self._record_problems.append(f"decision records {os.path.basename(self._records[m.group(1)].path)} "
+                                                 f"and {os.path.basename(p)} have one id, {m.group(1)}")
+                    continue
+                try:
+                    self._records[m.group(1)] = Record.load(p, m.group(1), self.unsettled)
+                except (OSError, UnicodeDecodeError) as e:
+                    self._record_problems.append(f"{p}: {e}")
+        return self._records
+
+    def record_problems(self):
+        self.records()
+        return list(self._record_problems)
+
+    def record_path(self, rec):
+        """A record's path as printed: relative to the folder the backlog belongs to, / separators."""
+        return os.path.relpath(rec.path, backlog_owner(self.root)[1]).replace("\\", "/")
+
+    def card_records(self, c):
+        """[(id, Record or None)] for the records card `c` names, in its order (None: no such record)."""
+        recs = self.records()
+        return [(r, recs.get(r)) for r in c.decisions if isinstance(r, str)]
+
+    def decision_problems(self, ids):
+        """What is wrong with naming these record ids on a card ([] when nothing is)."""
+        if not ids:
+            return []
+        if self.decisions_path is None:
+            return [f"decisions names {', '.join(ids)}, but {SETTINGS} has no [decisions] table saying where the "
+                    "records are"]
+        recs = self.records()
+        return [f"decisions names {r}, which is not a record in {self.decisions_dir()}" for r in ids if r not in recs]
 
     # --- lookups --------------------------------------------------------------------------------------------------
     def get(self, ident):
@@ -425,6 +534,11 @@ class Backlog:
                 for r in getattr(c, k):
                     if r not in self.cards:
                         out.append(f"{where}: {k} names {r}, which is not a card")
+            ds = c.meta.get("decisions", [])
+            if not isinstance(ds, list) or not all(isinstance(x, str) for x in ds):
+                out.append(f"{where}: decisions must be a list of decision record ids (texts), not {ds!r}")
+            else:
+                out += [f"{where}: {p}" for p in self.decision_problems(ds)]
             if c.needs and c.needs not in NEEDS:
                 out.append(f"{where}: needs {c.needs!r} is not one of {', '.join(NEEDS)}")
             if c.name not in ("", None) and not (isinstance(c.name, str) and NAME_RE.fullmatch(c.name)):
@@ -432,6 +546,8 @@ class Backlog:
             for k in c.meta:
                 if k not in CARD_FIELDS:
                     out.append(f"{where}: unknown field {k!r} (fields: {', '.join(CARD_FIELDS)})")
+        if self.decisions_path is not None:
+            out += self.record_problems()
         named = {}
         for i, c in self.cards.items():
             if c.open and isinstance(c.name, str) and c.name:
@@ -696,6 +812,8 @@ def show_card(B, c, brief=False, skip_notes=()):
                    + (P(f"   (BLOCKED by open {', '.join(blocked)})", "magenta") if blocked else ""))
     if c.relates:
         out.append(_label(f"relates to: {', '.join(c.relates)}"))
+    if c.decisions:
+        out.append(_label(f"decisions: {', '.join(map(str, c.decisions))}"))
     if c.files:
         out.append(_label(f"files: {', '.join(c.files)}"))
     for e in live_claims(B):
@@ -719,6 +837,8 @@ def show_card(B, c, brief=False, skip_notes=()):
         w = id_width([r for r, _ in rel])
         out += ["", P("related cards:", "bold")] + [f"  {one_line(B, r, w)}   {P(f'({how})', 'dim')}"
                                                    for r, how in rel]
+    if c.decisions:
+        out += ["", P("decision records:", "bold")] + record_lines(B, B.card_records(c))
     notes = [n for n in B.notes_for(c.id) if n.id not in skip_notes]
     for n in notes:
         out += ["", P.sep("-" * 40)]
@@ -735,15 +855,59 @@ def show_card(B, c, brief=False, skip_notes=()):
     return "\n".join(out)
 
 
+def unsettled_word(B, rec):
+    """What a record left open, in a word when there is no text: the section is missing, or there and empty."""
+    if rec.unsettled is None:
+        return f'(not written: the record has no "{B.unsettled}" section)'
+    return rec.unsettled or "(nothing: the section is empty)"
+
+
+def record_lines(B, pairs, counts=None):
+    """Decision records as `show` and `decisions` print them: the id, how many open cards name it (counts given),
+    the title, the path, then what it left open. pairs: [(id, Record or None)]."""
+    out = []
+    w = max([4] + [len(i) for i, _ in pairs]) + 2
+    for ident, rec in pairs:
+        n = f"{counts.get(ident, 0):>3} open card(s)  " if counts is not None else ""
+        if rec is None:
+            where = (f"no such record in {B.decisions_dir()}" if B.decisions_path is not None
+                     else f"no [decisions] table in {SETTINGS} says where records are")
+            out.append(f"  {P.pad(ident, w, 'bold')}{P(f'({where})', 'magenta')}")
+            continue
+        out.append(f"  {P.pad(ident, w, 'bold')}{P(n, 'dim')}{P.inline(rec.title, 'bold')}")
+        pad = " " * (w + 2 + len(n))
+        out.append(pad + P(B.record_path(rec), "dim"))
+        text = unsettled_word(B, rec)
+        if rec.unsettled:
+            out.append(pad + P(f"{B.unsettled.lower()}:", "dim"))
+            out += [(pad + "  " + P.inline(ln)).rstrip() for ln in text.split("\n")]
+        else:
+            out.append(pad + P(f"{B.unsettled.lower()}: {text}", "dim"))
+    return out
+
+
 # --- the other formats: json (for scripts) and markdown (to paste) ------------------------------------------------------
 
-def card_json(B, c):
+def card_json(B, c, records=False):
     """A card as JSON: its front-matter fields (as in the card file, defaults filled), body, path, blockers and
-    the live claims on it (this machine's)."""
+    the live claims on it (this machine's); with records, the decision records it names (record_json)."""
     claims = [{k: e.get(k, "") for k in ("name", "where", "who", "time", "writes")}
               for e in live_claims(B) if e["card"] == c.id]
-    return {**{k: getattr(c, k) for k in CARD_FIELDS}, "blocked_by": B.blocked(c), "claims": claims, "path": c.path,
-            "body": c.body}
+    out = {**{k: getattr(c, k) for k in CARD_FIELDS}, "blocked_by": B.blocked(c), "claims": claims, "path": c.path,
+           "body": c.body}
+    if records:
+        out["records"] = [record_json(i, r) for i, r in B.card_records(c)]
+    return out
+
+
+def record_json(ident, rec, cards=None):
+    """A decision record as JSON: unsettled is null when the record has no such section, "" when it is empty;
+    found is false (and the rest empty) when there is no such record; cards: the open cards naming it, when given."""
+    out = {"id": ident, "found": rec is not None, "title": rec.title if rec else "", "path": rec.path if rec else "",
+           "unsettled": rec.unsettled if rec else None}
+    if cards is not None:
+        out["cards"] = cards
+    return out
 
 
 def note_json(n):
@@ -787,7 +951,8 @@ def md_note(n, level=3):
 
 def md_card(B, c, brief=False):
     out = [f"### {id_label(c)}: {c.title}", "", fields_line(B, c)]
-    for label, ids in (("depends on", c.depends), ("relates to", c.relates), ("files", c.files)):
+    for label, ids in (("depends on", c.depends), ("relates to", c.relates), ("decisions", c.decisions),
+                       ("files", c.files)):
         if ids:
             out.append(f"- {label}: {', '.join(ids)}")
     if brief:
@@ -800,7 +965,23 @@ def md_card(B, c, brief=False):
     rel = B.related(c)
     if rel:
         out += ["", "#### Related cards", "", md_table(B, [r for r, _ in rel], {r.id: how for r, how in rel})]
+    if c.decisions:
+        out += ["", "#### Decision records"]
+        for ident, rec in B.card_records(c):
+            out += ["", md_record(B, ident, rec, 5)]
     return "\n".join(out)
+
+
+def md_record(B, ident, rec, level, count=None):
+    """A decision record as a Markdown section: its heading, its path (and how many open cards name it), what it left
+    open."""
+    if rec is None:
+        where = (f"no such record in `{B.decisions_dir()}`" if B.decisions_path is not None
+                 else f"no [decisions] table in {SETTINGS} says where records are")
+        return f"{'#' * level} {ident}\n\n({where})"
+    n = f"; {count} open card(s) name it" if count is not None else ""
+    head = f"{'#' * level} {ident}: {rec.title}\n\n`{B.record_path(rec)}`{n}. {B.unsettled}:"
+    return head + (f"\n\n{_demote(rec.unsettled, level)}" if rec.unsettled else f" {unsettled_word(B, rec)}")
 
 
 # --- commands -------------------------------------------------------------------------------------------------------
@@ -827,6 +1008,12 @@ def cmd_list(a):
     if a.relates:
         ids = {r.id for r, _ in B.related(B.get(a.relates))}
         cs = [c for c in cs if c.id in ids]
+    if a.decision:
+        _decisions_on(B, "--decision")
+        if a.decision not in B.records():
+            raise TodoError(f"--decision {a.decision}: no such record in {B.decisions_dir()} "
+                            f"(`{HOST.name} decisions` lists them)")
+        cs = [c for c in cs if a.decision in c.decisions]
     if a.grep:
         rx = re.compile(a.grep.replace("\\|", "|"), re.I)     # grep's `\|` is alternation, as `|` is
         cs = [c for c in cs if rx.search(c.title) or rx.search(c.body)]
@@ -846,6 +1033,39 @@ def cmd_list(a):
     for c in cs:
         print(one_line(B, c, w))
     print(P(f"\n{len(cs)} card(s); {sum(c.open for c in B.cards.values())} open of {len(B.cards)} in {B.root}", "dim"))
+
+
+def _decisions_on(B, what):
+    """Raise unless the backlog says where its decision records are."""
+    if B.decisions_path is None:
+        raise TodoError(f"{what}: {B.root}/{SETTINGS} has no [decisions] table saying where the decision records are "
+                        f"({HOST.doc} 3)")
+
+
+def cmd_decisions(a):
+    B = _load(a)
+    _decisions_on(B, f"{HOST.name} decisions")
+    recs = B.records()
+    if not recs and B.record_problems():
+        raise TodoError(B.record_problems()[0])
+    naming = {}
+    for c in sorted(B.cards.values(), key=B.sort_key):
+        for r in c.decisions if c.open else ():
+            naming.setdefault(r, []).append(c.id)
+    shown = [r for r in recs.values() if r.unsettled or not a.open]
+    counts = {r: len(ids) for r, ids in naming.items()}
+    if FMT == "json":
+        return print_json([record_json(r.id, r, naming.get(r.id, [])) for r in shown])
+    if FMT == "markdown":
+        print("\n\n".join(md_record(B, r.id, r, 3, counts.get(r.id, 0)) for r in shown))
+        return
+    out = record_lines(B, [(r.id, r) for r in shown], counts)
+    print("\n".join(out))
+    left = sum(bool(r.unsettled) for r in recs.values())
+    missing = sum(r.unsettled is None for r in recs.values())
+    print(P(f"\n{len(shown)} record(s) shown of {len(recs)} in {B.decisions_dir()}; {left} with something "
+            f"{B.unsettled.lower()}, {missing} with no \"{B.unsettled}\" section"
+            + ("" if a.open else f" (--open: only those with something {B.unsettled.lower()})"), "dim"))
 
 
 def cmd_pick(a):
@@ -874,7 +1094,7 @@ def cmd_pick(a):
     left_active = (f"{len(active)} active ({'; '.join(taken_desc(B, c) for c in active[:3])}"
                    f"{'; ...' if len(active) > 3 else ''}; --active includes them)") if active else ""
     if FMT == "json":
-        return print_json([card_json(B, c) for c in cs[:max(1, a.n)]])
+        return print_json([card_json(B, c, records=True) for c in cs[:max(1, a.n)]])
     if not cs:
         print("nothing to pick: no open, unblocked card" + (" of those kinds" if a.kind else ""))
         if left_active:
@@ -988,8 +1208,8 @@ def _next_other(B, cs, h, shown, a, suggested=None):
         shown |= {n.id for n in B.notes_for(suggested.id)}
     extra = _next_extra(B, cs or [suggested] * bool(suggested), shown)
     if FMT == "json":
-        return print_json({"handoff": note_json(h) if h else None, "next": [card_json(B, c) for c in cs],
-                           "suggested": card_json(B, suggested) if suggested else None,
+        return print_json({"handoff": note_json(h) if h else None, "next": [card_json(B, c, records=True) for c in cs],
+                           "suggested": card_json(B, suggested, records=True) if suggested else None,
                            "annotations": [note_json(n) for n in extra]})
     out = ["## Handoff", "", md_note(h) if h else "No handoff yet.", "", "## Next", ""]
     if suggested:
@@ -1071,7 +1291,7 @@ def cmd_show(a):
     B = _load(a)
     items = [B.get(ident) for ident in a.ids]
     if FMT == "json":
-        return print_json([note_json(it) if it.id in B.notes else card_json(B, it) for it in items])
+        return print_json([note_json(it) if it.id in B.notes else card_json(B, it, records=True) for it in items])
     if FMT == "markdown":
         print("\n\n".join(md_note(it) if it.id in B.notes else md_card(B, it, brief=a.brief) for it in items))
         return
@@ -1103,11 +1323,17 @@ def _new_card(B, ident, f):
     meta = {"id": ident, "title": f["title"], "kind": f["kind"], "priority": f.get("priority") or B.default_priority,
             "status": "open", "created": f.get("date") or today(), "next": bool(f.get("next")),
             "name": f.get("name") or "", "size": f.get("size") or "", "needs": f.get("needs") or "", "depends": list(f.get("depends", [])),
-            "relates": list(f.get("relates", [])), "files": list(f.get("files", []))}
+            "relates": list(f.get("relates", [])), "decisions": list(f.get("decisions", [])),
+            "files": list(f.get("files", []))}
     pairs = [("Description", f.get("description") or "(to write: what, why, where to start)"),
              ("Acceptance criteria", "\n".join(f"- {x}" for x in f.get("accept", [])) or "(to write: when is it done)"),
              ("Notes", f.get("note") or "")]
     return Item(B.card_path(ident), meta, join_sections(pairs))
+
+
+def _record_ids(values):
+    """--decisions 0039,0043 (or 0039 0043): the ids, each once, in order."""
+    return list(dict.fromkeys(x.strip() for v in values for x in str(v).split(",") if x.strip()))
 
 
 def _check_name(B, name, taken=()):
@@ -1138,7 +1364,7 @@ def _check_kind_priority(B, kind, pr):
 
 # The options of `todo new` that describe one card, with their argparse defaults (--from-file takes none of them).
 NEW_CARD_OPTIONS = {"name": "", "priority": None, "size": "", "needs": "", "description": None, "accept": [], "depends": [], "relates": [],
-                    "files": [], "note": None, "next": False, "date": None}
+                    "decisions": [], "files": [], "note": None, "next": False, "date": None}
 
 
 def cmd_new(a):
@@ -1156,6 +1382,10 @@ def cmd_new(a):
     if problems:
         raise TodoError(problems[0])
     _ids_exist(B, a.depends + a.relates)
+    a.decisions = _record_ids(a.decisions)
+    problems = B.decision_problems(a.decisions)
+    if problems:
+        raise TodoError("--" + problems[0])
     if a.date and not DATE_RE.fullmatch(a.date):
         raise TodoError(f"--date {a.date!r} is not YYYY-MM-DD")
     problems = _check_name(B, a.name)
@@ -1181,6 +1411,7 @@ FILE_FIELDS = {
     "size": (str, "a text"), "needs": (str, "a text"), "description": (str, "a text"),
     "accept": ((str, list), "a text or a list of texts"),
     "depends": (list, "a list of keys or ids"), "relates": (list, "a list of keys or ids"),
+    "decisions": (list, "a list of decision record ids"),
     "files": (list, "a list of paths"), "note": (str, "a text"), "next": (bool, "true or false"),
     "date": (str, "a YYYY-MM-DD text"),
 }
@@ -1281,6 +1512,7 @@ def parse_card_file(B, text, source="FILE"):
                     problems.append(f"{where}: {k} names {r!r}, which is neither a key in this file nor a card")
                 if r == c.get("key"):
                     problems.append(f"{where}: {k} names the card itself")
+        problems += [f"{where}: {p}" for p in B.decision_problems(f.get("decisions", []))]
         merged.append(f)
     deps = {c["key"]: [d for d in f.get("depends", []) if d in keys and d != c["key"]]
             for c, f in zip(cards, merged) if c.get("key")}
@@ -1417,6 +1649,8 @@ def _edit(B, it, a):
         vals = v if isinstance(v, list) else [v]
         if k in ("depends", "relates", "cards"):
             _ids_exist(B, vals)
+        if k == "decisions":
+            vals = _record_ids(vals)
         it.meta[k] = list(dict.fromkeys(list(it.meta.get(k, [])) + [str(x) for x in vals]))
         changed.append(k)
     for kv in a.remove:
@@ -1433,6 +1667,18 @@ def _edit(B, it, a):
         else:
             it.add_note(_text(a.append_note, "--append-note"))
         changed.append("notes")
+    if "decisions" in changed:
+        if is_note:
+            raise TodoError(f"{it.id} is an annotation: decisions is a card's field")
+        ds = it.meta.get("decisions")
+        if ds == "":
+            ds = it.meta["decisions"] = []                   # --set decisions= clears it, as --set name= does
+        if not isinstance(ds, list) or not all(isinstance(x, str) for x in ds):
+            raise TodoError(f"decisions must be a list of decision record ids: --add decisions=0039, or --set "
+                            f"'decisions=[\"0039\"]', not {ds!r}")
+        problems = B.decision_problems(ds)
+        if problems:
+            raise TodoError(f"{it.id}: {problems[0]}")
     if not changed:
         raise TodoError("nothing to change: give a field option, --set, --add, --remove, --section, --append-note "
                         f"or --editor (`{HOST.name} edit -h`)")
@@ -1661,7 +1907,13 @@ def plan_move(S, T, ids, date, renumber=False):
             return _ref(S, ident) if ident in S.cards or ident in S.notes else ident
         return _REF.sub(sub, text)
 
-    out = {"remap": remap, "cards": [], "notes": [], "cut": [], "skipped": [n.id for n in named if n.handoff]}
+    out = {"remap": remap, "cards": [], "notes": [], "cut": [], "records": [],
+           "skipped": [n.id for n in named if n.handoff]}
+
+    def same_record(ident):
+        """Whether `ident` names the same record file in T as in S (both backlogs read one folder of records)."""
+        mine, theirs = S.records().get(ident), T.records().get(ident)
+        return mine is not None and theirs is not None and _same(mine.path, theirs.path)
     t_items, s_items = [], []
     for c in moved:
         new = remap[c.id]
@@ -1669,10 +1921,16 @@ def plan_move(S, T, ids, date, renumber=False):
         for k in ("depends", "relates"):
             meta[k] = [remap[r] for r in getattr(c, k) if r in mset]
             lost += [(k, r) for r in getattr(c, k) if r not in mset]
+        recs = [r for r in c.decisions if isinstance(r, str)]
+        meta["decisions"] = [r for r in recs if same_record(r)]
+        gone = [r for r in recs if r not in meta["decisions"]]
         it = Item(T.card_path(new), meta, carry(c.body))
         it.add_note(f"Moved from {_ref(S, c.id)} on {date}." + (
             " Its links to cards that stayed there became this note (links do not resolve across backlogs): "
-            + "; ".join(f"{k} {_ref(S, r)}" for k, r in lost) + "." if lost else ""))
+            + "; ".join(f"{k} {_ref(S, r)}" for k, r in lost) + "." if lost else "") + (
+            f" The decision records it named are {_bname(S)}'s, not this backlog's, so they became this note: "
+            + "; ".join(_record_ref(S, r) for r in gone) + "." if gone else ""))
+        out["records"] += [(c.id, r) for r in gone]
         out["cut"] += [(c.id, k, r) for k, r in lost]
         out["cards"].append((c, it))
         t_items.append(it)
@@ -1710,6 +1968,12 @@ def plan_move(S, T, ids, date, renumber=False):
     out["save"] = [(it, NOTE_FIELDS if it in notes or it in [n for _, n, _ in out["notes"]] else CARD_FIELDS)
                    for it in t_items + s_items]
     return out
+
+
+def _record_ref(B, ident):
+    """How a note names a decision record of backlog B that another backlog cannot: its id, title and path."""
+    rec = B.records().get(ident)
+    return f"{ident} ({rec.title}, {B.record_path(rec)})" if rec else f"{ident} (no such record)"
 
 
 def cmd_move(a):
@@ -1777,6 +2041,14 @@ def cmd_move(a):
         for ident, links in by_card.items():
             who = f"{ident} -> {remap[ident]}" if ident in remap else f"{ident} (stays)"
             print(f"  {who:<17} {'; '.join(links)}")
+    if plan["records"]:
+        remap, by_card = plan["remap"], {}
+        for ident, r in plan["records"]:
+            by_card.setdefault(ident, []).append(r)
+        print(P(f"warning: decision records {_bname(T)} does not read from the same folder, each now a note on its "
+                "card:", "yellow"))
+        for ident, rs in by_card.items():
+            print(f"  {ident + ' -> ' + remap[ident]:<17} {', '.join(rs)}")
     print(f"left in {_bname(S)}: each moved card as a stub (status moved) naming its new id, so references to the old "
           "ids still lead somewhere")
     if was_next and not any(c.next and c.open for c in S.cards.values()):
@@ -2003,8 +2275,9 @@ def _find_file(name, base):
     return out
 
 
-def card_references(c, base, extra=()):
-    """[(reference, why)]: what a card points an agent at, each once and in order: the --read ones, the host's own
+def card_references(c, base, extra=(), records=()):
+    """[(reference, why)]: what a card points an agent at, each once and in order: the --read ones, the decision
+    records the card names (records: [(path relative to base, or the id of a record not found; why)]), the host's own
     documents as it names them (HOST.docs_cmd, HOST.doc_ref), other Markdown documents and backticked paths found
     under `base`, then the card's files. Named, never copied: the agent reads each section itself."""
     out, seen, paths = [], set(), set()
@@ -2021,6 +2294,8 @@ def card_references(c, base, extra=()):
             out.append((shown, why))
     for r in extra:
         add(r, "given")
+    for r, why in records:
+        add(r, why, path=r)
     text = c.title + "\n" + c.body
     for m in HOST.docs_cmd.finditer(text) if HOST.docs_cmd else ():
         add(m.group(0), "the card names it")
@@ -2113,7 +2388,10 @@ def cmd_brief(a):
     key, owner = backlog_owner(B.root)
     extra = HOST.brief_extra(a, B, c, owner) or {}
     writes = list(dict.fromkeys(_norm_path(w, owner) for w in [*a.writes, *extra.get("writes", [])]))
-    refs = card_references(c, owner, a.read)
+    recs = [(B.record_path(r), "a decision record the card names") if r else
+            (i, f"a decision record the card names; not found in {B.decisions_dir() or 'a [decisions] folder'}")
+            for i, r in B.card_records(c)]
+    refs = card_references(c, owner, a.read, recs)
     print(render_brief(B, c, writes, refs, key, owner, extra.get("text", "")), end="")
     if not writes:
         print(f"{HOST.name} brief: no --writes: the prompt asks the agent to get its write set from you first "
@@ -2318,7 +2596,7 @@ def build(prog=None):
                                                                        WIDTH),
                            epilog=epilog, formatter_class=HelpFormatter)
         p.add_argument("--dir", metavar="PATH", help="the backlog folder (default: found as below)")
-        if name in ("pick", "next", "show", "list", "notes"):
+        if name in ("pick", "next", "show", "list", "notes", "decisions"):
             p.add_argument("--color", choices=COLORS, default=None,
                            help="colour: auto (the default: only on a terminal, unless NO_COLOR is set), always, "
                                 f"never; ${color_env} sets the default")
@@ -2360,7 +2638,10 @@ def build(prog=None):
     p.add_argument("--brief", action="store_true", help="with --show: fields, first paragraph and criteria only")
     p.set_defaults(func=cmd_next)
 
-    p = sub_parser("show", "a card (or annotation), its related cards and the annotations naming it")
+    p = sub_parser("show", "a card (or annotation), its related cards, decision records and the annotations naming it",
+                   "A card (or annotation), its related cards, the decision records it names (each with its title, its "
+                   "path and what it left open: the text of its \"Not settled\" section, or a word saying the section "
+                   "is empty or missing) and the annotations naming it.")
     p.add_argument("ids", nargs="+", metavar="ID", help="card ids (H-19) or annotation ids (N-1)")
     p.add_argument("--brief", action="store_true", help="fields, first paragraph and criteria only")
     p.set_defaults(func=cmd_show)
@@ -2373,6 +2654,7 @@ def build(prog=None):
     p.add_argument("--next", action="store_true", help="only cards marked do-this-next")
     p.add_argument("--file", nargs="+", metavar="GLOB", help="only cards whose files match (a glob or a substring)")
     p.add_argument("--relates", metavar="ID", help="only cards linked to ID, either way")
+    p.add_argument("--decision", metavar="ID", help="only cards that name this decision record (0039)")
     p.add_argument("--grep", metavar="REGEX", help="only cards whose title or text matches (a Python regex, "
                                                      "case-insensitive; `a|b`, or grep's `a\\|b`)")
     p.add_argument("--sort", choices=["priority", "date", "id"], default="priority",
@@ -2400,6 +2682,8 @@ def build(prog=None):
     p.add_argument("--accept", action="append", default=[], metavar="TEXT", help="an acceptance criterion (repeatable)")
     p.add_argument("--depends", nargs="+", default=[], metavar="ID", help="cards that must be done first")
     p.add_argument("--relates", nargs="+", default=[], metavar="ID", help="related cards")
+    p.add_argument("--decisions", nargs="+", default=[], metavar="ID",
+                   help="decision records it rests on, by id: 0039,0043 or 0039 0043 (todo.toml [decisions])")
     p.add_argument("--files", nargs="+", default=[], metavar="PATH", help="relevant files")
     p.add_argument("--note", metavar="TEXT", help="additional notes" + text_help)
     p.add_argument("--next", action="store_true", help="mark it do-this-next")
@@ -2427,7 +2711,8 @@ def build(prog=None):
     p.add_argument("--pin", action=argparse.BooleanOptionalAction, default=None, help="annotations: pin or unpin")
     p.add_argument("--set", action="append", default=[], metavar="KEY=VALUE",
                    help="any field (a TOML literal, else text): --set size=M --set 'files=[\"a.py\"]'")
-    p.add_argument("--add", action="append", default=[], metavar="KEY=VALUE", help="append to a list field: --add relates=H-5")
+    p.add_argument("--add", action="append", default=[], metavar="KEY=VALUE",
+                   help="append to a list field: --add relates=H-5, --add decisions=0039")
     p.add_argument("--remove", action="append", default=[], metavar="KEY=VALUE", help="remove from a list field")
     p.add_argument("--section", nargs=2, action="append", default=[], metavar=("NAME", "TEXT"),
                    help="replace (or add) a section, repeatable: --section 'Acceptance criteria' '- ...'"
@@ -2519,6 +2804,14 @@ def build(prog=None):
     p.add_argument("id", nargs="?", metavar="ID", help="only those naming this card")
     p.add_argument("--full", action="store_true", help="print their text too")
     p.set_defaults(func=cmd_notes)
+
+    p = sub_parser("decisions", "every decision record: its id, how many open cards name it, its title, what it left open",
+                   "Every decision record in the folder todo.toml's [decisions] table names: its id, how many open "
+                   "cards name it, its title and path, and the text of its \"Not settled\" section (the heading "
+                   "[decisions] unsettled names), or a word saying the section is empty (nothing was left open) or "
+                   f"missing (nobody wrote it down). `{HOST.name} list --decision ID` lists the cards naming one.")
+    p.add_argument("--open", action="store_true", help="only the records that left something open: a section with text")
+    p.set_defaults(func=cmd_decisions)
 
     p = sub_parser("check", "every card and annotation well formed, ids unique, links resolve (exit 1 if not)")
     p.set_defaults(func=cmd_check)

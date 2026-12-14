@@ -1125,3 +1125,314 @@ def test_work_packages_of_one_card_are_compared_and_finished(backlog, capsys):
     B = T.Backlog(d)
     assert B.cards["T-1"].status == "active" and [e["card"] for e in T.live_claims(B)] == ["T-2"]
     assert T.main(["brief", "--dir", d, "T-1", "--finish"]) == 2                           # none left to finish
+
+
+# --- decision records: todo.toml [decisions], a card's decisions, show, check, list --decision, decisions, brief, move
+
+RECORDS = {
+    "0039-the-board-gives-directions.md": textwrap.dedent("""\
+        # 0039: The board gives directions
+
+        Date: 2026-12-12.
+
+        ## Decision
+
+        A posting carries directions.
+
+        ## Not settled
+
+        - the numbers: how long a moment is
+        - which notice is read first
+
+        ### A detail under it
+
+        still part of what is open
+
+        ```
+        ## not a heading: inside a fence
+        ```
+
+        ## Consequences
+
+        After the section: not part of it.
+        """),
+    "0043-work-has-one-front-door.md": "# 0043: Work has one front door\n\n## Decision\n\nOne door.\n",
+    "0044-nothing-open.md": "# A title without its number\n\n## Not settled\n\n## Consequences\n\nNone.\n",
+    "README.md": "# Decision records\n\nOne file per decision.\n",
+    "template-0001.md": "# not a record: its name does not begin with an id\n",
+}
+
+
+def _records(folder, records=RECORDS):
+    os.makedirs(folder, exist_ok=True)
+    for name, text in records.items():
+        with open(os.path.join(folder, name), "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+
+
+def _decisions_table(backlog, path="../docs/decisions", extra=""):
+    with open(os.path.join(backlog, "todo.toml"), "a", encoding="utf-8", newline="\n") as f:
+        f.write(f'\n[decisions]\npath = "{path}"\n{extra}')
+
+
+@pytest.fixture
+def decided(backlog, capsys):
+    """The backlog with records in ../docs/decisions: 0039 left two things open (a section with text), 0043 has no
+    Not settled section, 0044 an empty one. T-1 names 0039 and 0043; T-2 names none; T-3 (done) names 0039."""
+    d = backlog
+    _records(os.path.join(os.path.dirname(d), "docs", "decisions"))
+    _decisions_table(d)
+    run(capsys, "new", "--dir", d, "T", "build the board", "--decisions", "0039,0043", "--date", "2026-01-01")
+    run(capsys, "new", "--dir", d, "T", "names none", "--date", "2026-01-02")
+    run(capsys, "new", "--dir", d, "T", "done long ago", "--decisions", "0039", "--date", "2026-01-03")
+    run(capsys, "done", "--dir", d, "T-3", "--note", "x")
+    return d
+
+
+def test_a_record_is_read_for_its_id_title_and_what_it_left_open(decided):
+    recs = T.Backlog(decided).records()
+    assert sorted(recs) == ["0039", "0043", "0044"]                         # the README and the template are not
+    r = recs["0039"]
+    assert r.title == "The board gives directions"                          # "0039: " taken off
+    assert r.unsettled == ("- the numbers: how long a moment is\n- which notice is read first\n\n"
+                           "### A detail under it\n\nstill part of what is open\n\n```\n## not a heading: inside a "
+                           "fence\n```")                                     # to the next ## heading, trimmed
+    assert recs["0043"].unsettled is None and recs["0043"].title == "Work has one front door"
+    assert recs["0044"].unsettled == "" and recs["0044"].title == "A title without its number"
+
+
+def test_new_and_edit_set_decisions_and_an_empty_field_is_not_written(decided, tmp_path, capsys):
+    d = decided
+    B = T.Backlog(d)
+    assert B.cards["T-1"].decisions == ["0039", "0043"]
+    assert 'decisions = ["0039", "0043"]' in open(B.cards["T-1"].path, encoding="utf-8").read()
+    assert "decisions" not in open(B.cards["T-2"].path, encoding="utf-8").read()   # empty: not written
+    run(capsys, "new", "--dir", d, "T", "spaces too", "--decisions", "0043", "0039")
+    assert T.Backlog(d).cards["T-4"].decisions == ["0043", "0039"]
+    assert T.main(["new", "--dir", d, "T", "no such record", "--decisions", "0039,0099"]) == 2
+    assert "--decisions names 0099, which is not a record in" in capsys.readouterr().err
+    assert sorted(T.Backlog(d).cards) == ["T-1", "T-2", "T-3", "T-4"]
+
+    # edit: --add and --remove as for relates; --set takes a list; a record that is not there is refused
+    run(capsys, "edit", "--dir", d, "T-2", "--add", "decisions=0044")
+    run(capsys, "edit", "--dir", d, "T-2", "--add", "decisions=0039,0044")
+    assert T.Backlog(d).cards["T-2"].decisions == ["0044", "0039"]
+    assert T.main(["edit", "--dir", d, "T-2", "--add", "decisions=0098"]) == 2
+    assert "T-2: decisions names 0098, which is not a record" in capsys.readouterr().err
+    assert T.Backlog(d).cards["T-2"].decisions == ["0044", "0039"]                # nothing written
+    run(capsys, "edit", "--dir", d, "T-2", "--remove", "decisions=0044", "--remove", "decisions=0039")
+    assert "decisions" not in open(T.Backlog(d).cards["T-2"].path, encoding="utf-8").read()
+    run(capsys, "edit", "--dir", d, "T-2", "--set", 'decisions=["0043"]')
+    assert T.Backlog(d).cards["T-2"].decisions == ["0043"]
+    run(capsys, "edit", "--dir", d, "T-2", "--set", "decisions=")
+    assert "decisions" not in T.Backlog(d).cards["T-2"].meta
+
+    # --from-file takes them, and checks them before writing anything
+    f = tmp_path / "cards.toml"
+    f.write_text('[[card]]\nkind = "T"\ntitle = "x"\ndecisions = ["0043"]\n', encoding="utf-8")
+    assert run(capsys, "new", "--dir", d, "--from-file", str(f))[0] == 0
+    assert T.Backlog(d).cards["T-5"].decisions == ["0043"]
+    f.write_text('[[card]]\nkind = "T"\ntitle = "x"\ndecisions = ["0097"]\n', encoding="utf-8")
+    assert T.main(["new", "--dir", d, "--from-file", str(f)]) == 2
+    assert "card 1: decisions names 0097" in capsys.readouterr().err and "T-6" not in T.Backlog(d).cards
+    assert run(capsys, "check", "--dir", d)[0] == 0
+
+
+def test_without_a_decisions_table_the_field_is_refused_and_nothing_else_changes(backlog, capsys):
+    d = backlog
+    assert T.main(["new", "--dir", d, "T", "x", "--decisions", "0039"]) == 2
+    assert "has no [decisions] table" in capsys.readouterr().err
+    run(capsys, "new", "--dir", d, "T", "x")
+    assert T.main(["edit", "--dir", d, "T-1", "--add", "decisions=0039"]) == 2
+    assert T.main(["list", "--dir", d, "--decision", "0039"]) == 2
+    assert T.main(["decisions", "--dir", d]) == 2
+    assert "no [decisions] table" in capsys.readouterr().err
+    rc, out = run(capsys, "show", "--dir", d, "T-1")
+    assert "decisions:" not in out and "decision records" not in out
+    assert run(capsys, "check", "--dir", d)[0] == 0
+
+
+def test_show_prints_each_record_with_what_it_left_open(decided, capsys):
+    d = decided
+    rc, out = run(capsys, "show", "--dir", d, "T-1")
+    assert "decisions: 0039, 0043" in out
+    block = out.split("decision records:\n")[1]
+    assert block == textwrap.dedent("""\
+        ..0039  The board gives directions
+                docs/decisions/0039-the-board-gives-directions.md
+                not settled:
+                  - the numbers: how long a moment is
+                  - which notice is read first
+
+                  ### A detail under it
+
+                  still part of what is open
+
+                  ```
+                  ## not a heading: inside a fence
+                  ```
+          0043  Work has one front door
+                docs/decisions/0043-work-has-one-front-door.md
+                not settled: (not written: the record has no "Not settled" section)
+        """).replace("..", "  ", 1)
+    assert run(capsys, "show", "--dir", d, "T-1", "--format", "wide")[1] == out
+    assert "decision records:" in run(capsys, "show", "--dir", d, "T-1", "--brief")[1]
+    assert "decision records:" not in run(capsys, "show", "--dir", d, "T-2")[1]
+    run(capsys, "edit", "--dir", d, "T-2", "--add", "decisions=0044", "--next")
+    out = run(capsys, "next", "--dir", d)[1]                               # next and pick print it with the card
+    assert "0044  A title without its number" in out and "not settled: (nothing: the section is empty)" in out
+
+    md = run(capsys, "show", "--dir", d, "T-1", "--format", "markdown")[1]
+    assert "- decisions: 0039, 0043" in md
+    assert ("#### Decision records\n\n##### 0039: The board gives directions\n\n"
+            "`docs/decisions/0039-the-board-gives-directions.md`. Not settled:\n\n- the numbers") in md
+    assert "######" in md and "##### 0043: Work has one front door" in md            # its own heading nested
+    assert 'Not settled: (not written: the record has no "Not settled" section)' in md
+
+    js = json.loads(run(capsys, "show", "--dir", d, "T-1", "--format", "json")[1])[0]
+    assert js["decisions"] == ["0039", "0043"]
+    r39, r43 = js["records"]
+    assert r39["id"] == "0039" and r39["found"] and r39["unsettled"].startswith("- the numbers")
+    assert r39["path"].endswith("0039-the-board-gives-directions.md") and os.path.isabs(r39["path"])
+    assert r43["unsettled"] is None
+    assert json.loads(run(capsys, "show", "--dir", d, "T-2", "--format", "json")[1])[0]["records"][0]["unsettled"] == ""
+
+
+def test_check_fails_for_a_record_that_is_not_there(decided, capsys):
+    d = decided
+    rc, out = run(capsys, "check", "--dir", d)
+    assert rc == 0                                                           # 0044, named by no card, is fine
+    folder = os.path.join(os.path.dirname(d), "docs", "decisions")
+    os.remove(os.path.join(folder, "0043-work-has-one-front-door.md"))
+    rc, out = run(capsys, "check", "--dir", d)
+    assert rc == 1 and "T-1.md: decisions names 0043, which is not a record in" in out
+    out = run(capsys, "show", "--dir", d, "T-1")[1]
+    assert "  0043  (no such record in" in out                              # show says so too
+    _records(folder, {"0039-a-second-one.md": "# 0039: Twice\n"})
+    rc, out = run(capsys, "check", "--dir", d)
+    assert "decision records 0039-a-second-one.md and 0039-the-board-gives-directions.md have one id, 0039" in out
+    with open(os.path.join(d, "T-2.md"), encoding="utf-8") as f:
+        text = f.read()
+    with open(os.path.join(d, "T-2.md"), "w", encoding="utf-8") as f:
+        f.write(text.replace('kind = "T"', 'kind = "T"\ndecisions = [39]'))
+    assert "T-2.md: decisions must be a list of decision record ids (texts), not [39]" in run(capsys, "check", "--dir", d)[1]
+
+
+def test_check_fails_for_decisions_in_a_backlog_with_no_table(decided, capsys):
+    d = decided
+    with open(os.path.join(d, "todo.toml"), encoding="utf-8") as f:
+        text = f.read()
+    with open(os.path.join(d, "todo.toml"), "w", encoding="utf-8") as f:
+        f.write(text.split("\n[decisions]")[0] + "\n")
+    rc, out = run(capsys, "check", "--dir", d)
+    assert rc == 1 and "T-1.md: decisions names 0039, 0043, but todo.toml has no [decisions] table" in out
+    assert "T-3.md: decisions names 0039" in out                                       # a closed card too
+    out = run(capsys, "show", "--dir", d, "T-1")[1]
+    assert "0039  (no [decisions] table in todo.toml says where records are)" in out
+
+
+@pytest.mark.parametrize("table, says", [
+    ('[decisions]\nunsettled = "Open"\n', "[decisions] takes path"),
+    ('[decisions]\npath = "../docs"\nfolder = "x"\n', "not folder"),
+    ('decisions = "../docs"\n', "[decisions] takes path"),
+])
+def test_a_bad_decisions_table_is_an_error(backlog, capsys, table, says):
+    with open(os.path.join(backlog, "todo.toml"), "a", encoding="utf-8") as f:
+        f.write("\n" + table if table.startswith("[") else "")
+    if not table.startswith("["):                        # a top-level key must come before the tables
+        with open(os.path.join(backlog, "todo.toml"), encoding="utf-8") as f:
+            text = f.read()
+        with open(os.path.join(backlog, "todo.toml"), "w", encoding="utf-8") as f:
+            f.write(table + text)
+    assert T.main(["list", "--dir", backlog]) == 2
+    assert says in capsys.readouterr().err
+
+
+def test_a_missing_folder_and_another_heading(backlog, tmp_path, capsys):
+    d = backlog
+    _decisions_table(d, "../adr", 'unsettled = "Open questions"\n')
+    rc, out = run(capsys, "check", "--dir", d)
+    assert rc == 1 and "[decisions] path '../adr':" in out and "is not a folder" in out
+    _records(str(tmp_path / "adr"), {"7-x.md": "# 7: Seven\n\n## Open questions\n\nwhich way\n\n# Appendix\n\nno\n"})
+    assert run(capsys, "check", "--dir", d)[0] == 0
+    r = T.Backlog(d).records()["7"]
+    assert r.unsettled == "which way" and r.title == "Seven"
+    run(capsys, "new", "--dir", d, "T", "x", "--decisions", "7")
+    out = run(capsys, "show", "--dir", d, "T-1")[1]
+    assert "        open questions:\n          which way" in out
+    run(capsys, "init", "--dir", d, "--kind", "D=decision")                 # rewriting todo.toml keeps the table
+    B = T.Backlog(d)
+    assert B.decisions_path == "../adr" and B.unsettled == "Open questions" and "D" in B.kinds
+
+
+def test_list_by_decision_and_every_record_from_its_side(decided, capsys):
+    d = decided
+    rc, out = run(capsys, "list", "--dir", d, "--decision", "0039")
+    assert "T-1" in out and "T-3" not in out and "T-2" not in out           # open cards, as list always is
+    assert "T-3" in run(capsys, "list", "--dir", d, "--decision", "0039", "--all")[1]
+    assert "1 card(s)" in run(capsys, "list", "--dir", d, "--decision", "0043")[1]
+    assert T.main(["list", "--dir", d, "--decision", "0099"]) == 2
+    assert "no such record" in capsys.readouterr().err
+
+    rc, out = run(capsys, "decisions", "--dir", d)
+    assert rc == 0
+    lines = out.splitlines()
+    assert lines[0] == "  0039    1 open card(s)  The board gives directions"           # T-3 is done: not counted
+    assert " " * 28 + "- which notice is read first" in lines
+    assert "  0043    1 open card(s)  Work has one front door" in lines
+    assert "  0044    0 open card(s)  A title without its number" in lines              # named by none: listed
+    assert " " * 26 + 'not settled: (not written: the record has no "Not settled" section)' in lines
+    assert " " * 26 + "not settled: (nothing: the section is empty)" in lines
+    assert "3 record(s) shown of 3 in" in out and "1 with something not settled, 1 with no" in out
+    rc, out = run(capsys, "decisions", "--dir", d, "--open")
+    assert "0039" in out and "0043" not in out and "0044" not in out and "1 record(s) shown of 3" in out
+    js = json.loads(run(capsys, "decisions", "--dir", d, "--format", "json")[1])
+    assert [(r["id"], r["cards"], r["unsettled"] is None) for r in js] == [("0039", ["T-1"], False),
+                                                                          ("0043", ["T-1"], True),
+                                                                          ("0044", [], False)]
+    md = run(capsys, "decisions", "--dir", d, "--open", "--format", "markdown")[1]
+    assert md.startswith("### 0039: The board gives directions\n\n`docs/decisions/0039-the-board-gives-directions.md`; "
+                         "1 open card(s) name it. Not settled:\n\n- the numbers")
+
+
+def test_brief_lists_the_records_to_read(decided, capsys):
+    d = decided
+    run(capsys, "edit", "--dir", d, "T-1", "--section", "Description",
+        "As 0039-the-board-gives-directions.md says, and PLAN.md.")
+    rc, out = run(capsys, "brief", "--dir", d, "T-1", "--no-record")
+    read = out.split("## Read first")[1].split("## The card")[0]
+    assert ("- `docs/decisions/0039-the-board-gives-directions.md` (a decision record the card names)\n"
+            "- `docs/decisions/0043-work-has-one-front-door.md` (a decision record the card names)\n") in read
+    assert read.count("0039") == 1                                          # named in the text too: listed once
+    assert "which notice is read first" in out.split("## The card")[1]      # the card's own block has the text
+
+
+def test_move_keeps_records_both_backlogs_read_and_notes_the_others(decided, tmp_path, capsys):
+    d = decided
+    same = str(tmp_path / "same" / "todo")                                  # reads the same folder of records
+    assert T.main(["init", "--dir", same, "--kind", "T=engineering"]) == 0
+    _decisions_table(same, os.path.join(os.path.dirname(d), "docs", "decisions").replace("\\", "/"))
+    other = str(tmp_path / "other" / "todo")                                # has its own records, another 0039
+    assert T.main(["init", "--dir", other, "--kind", "T=engineering"]) == 0
+    _records(str(tmp_path / "other" / "docs" / "decisions"), {"0039-something-else.md": "# 0039: Something else\n"})
+    _decisions_table(other)
+    plain = str(tmp_path / "plain" / "todo")                                # no [decisions] table at all
+    assert T.main(["init", "--dir", plain, "--kind", "T=engineering"]) == 0
+    run(capsys, "new", "--dir", d, "T", "second", "--decisions", "0039")
+    run(capsys, "new", "--dir", d, "T", "third", "--decisions", "0044")
+    capsys.readouterr()
+
+    rc, out = run(capsys, "move", "--dir", d, "T-1", "--to", same)
+    assert rc == 0 and "warning" not in out
+    assert T.Backlog(same).cards["T-1"].decisions == ["0039", "0043"] and T.Backlog(same).check() == []
+
+    rc, out = run(capsys, "move", "--dir", d, "T-4", "--to", other, "--date", "2026-02-01")
+    assert rc == 0 and "warning: decision records" in out and "T-4 -> T-4" in out and "0039" in out
+    moved = T.Backlog(other).cards["T-4"]
+    assert moved.decisions == [] and "\ndecisions = " not in open(moved.path, encoding="utf-8").read()
+    assert ("The decision records it named are " in moved.section("Notes")
+            and "0039 (The board gives directions, docs/decisions/0039-the-board-gives-directions.md)" in moved.section("Notes"))
+    rc, out = run(capsys, "move", "--dir", d, "T-5", "--to", plain)
+    assert rc == 0 and "warning: decision records" in out
+    for b in (d, same, other, plain):
+        assert T.Backlog(b).check() == [], b

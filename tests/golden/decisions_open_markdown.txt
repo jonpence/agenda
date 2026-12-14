@@ -1,0 +1,6 @@
+### 0001: The first
+
+`docs/decisions/0001-the-first.md`; 2 open card(s) name it. Not settled:
+
+- how many
+- **when**, after 2026-01-02
