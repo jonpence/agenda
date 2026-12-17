@@ -24,8 +24,10 @@ import tomllib
 FENCE = "+++"
 SETTINGS = "todo.toml"
 CARD_FIELDS = ["id", "name", "title", "kind", "priority", "status", "created", "started", "done", "next", "size",
-               "needs", "depends", "relates", "decisions", "files"]
-OMIT_EMPTY = ("decisions",)   # fields written only when not empty, so cards from before them do not change on disk
+               "needs", "depends", "relates", "found", "decisions", "files"]
+OMIT_EMPTY = ("decisions", "found")   # written only when not empty, so cards from before them do not change on disk
+# found: the cards whose work turned this one up (`new` fills it in when the card worked on here is plain: the one
+# active in this checkout, or the one the branch is named for). Read both ways, as relates is.
 # A card's short name, shown beside its id: two to four words of lower-case letters and digits joined by hyphens
 # (known-ways). Optional, and never what anything refers to a card by: ids are, and the file is named by the id.
 NAME_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+){1,3}")
@@ -268,7 +270,8 @@ class Item:
         if meta is None:
             raise AttributeError(k)
         defaults = {"name": "", "title": "", "kind": "", "priority": 3, "status": "open", "created": "", "started": "",
-                    "done": "", "next": False, "size": "", "needs": "", "depends": [], "relates": [], "decisions": [],
+                    "done": "", "next": False, "size": "", "needs": "", "depends": [], "relates": [], "found": [],
+                    "decisions": [],
                     "files": [], "author": "", "cards": [],
                     "pinned": False, "handoff": False}
         if k == "id":
@@ -508,11 +511,15 @@ class Backlog:
         out = {}
         for d in c.depends:
             out.setdefault(d, "it depends on")
+        for r in c.found:
+            out.setdefault(r, "found while working on it")
         for r in c.relates:
             out.setdefault(r, "relates")
         for other in self.cards.values():
             if c.id in other.depends:
                 out.setdefault(other.id, "depends on it")
+            elif c.id in other.found:
+                out.setdefault(other.id, "found during it")
             elif c.id in other.relates:
                 out.setdefault(other.id, "relates")
         return [(self.cards[i], how) for i, how in out.items() if i in self.cards and i != c.id]
@@ -561,10 +568,12 @@ class Backlog:
                 out.append(f"{where}: {c.status} but no done date")
             if c.status == "active" and not c.started:
                 out.append(f"{where}: active but no started date")
-            for k in ("depends", "relates"):
+            for k in ("depends", "relates", "found"):
                 for r in getattr(c, k):
                     if r not in self.cards:
                         out.append(f"{where}: {k} names {r}, which is not a card")
+                    elif r == i:
+                        out.append(f"{where}: {k} names the card itself")
             ds = c.meta.get("decisions", [])
             if not isinstance(ds, list) or not all(isinstance(x, str) for x in ds):
                 out.append(f"{where}: decisions must be a list of decision record ids (texts), not {ds!r}")
@@ -843,6 +852,8 @@ def show_card(B, c, brief=False, skip_notes=()):
                    + (P(f"   (BLOCKED by open {', '.join(blocked)})", "magenta") if blocked else ""))
     if c.relates:
         out.append(_label(f"relates to: {', '.join(c.relates)}"))
+    if c.found:
+        out.append(_label(f"found while working on: {', '.join(c.found)}"))
     if c.decisions:
         out.append(_label(f"decisions: {', '.join(map(str, c.decisions))}"))
     if c.files:
@@ -991,8 +1002,8 @@ def md_note(n, level=3):
 
 def md_card(B, c, brief=False):
     out = [f"### {id_label(c)}: {c.title}", "", fields_line(B, c)]
-    for label, ids in (("depends on", c.depends), ("relates to", c.relates), ("decisions", c.decisions),
-                       ("files", c.files)):
+    for label, ids in (("depends on", c.depends), ("relates to", c.relates), ("found while working on", c.found),
+                       ("decisions", c.decisions), ("files", c.files)):
         if ids:
             out.append(f"- {label}: {', '.join(ids)}")
     if brief:
@@ -1050,6 +1061,9 @@ def cmd_list(a):
     if a.relates:
         ids = {r.id for r, _ in B.related(B.get(a.relates))}
         cs = [c for c in cs if c.id in ids]
+    if a.found:
+        B.get(a.found)
+        cs = [c for c in cs if a.found in c.found]
     if a.decision:
         _decisions_on(B, "--decision")
         if a.decision not in B.records():
@@ -1368,12 +1382,46 @@ def _new_card(B, ident, f):
     meta = {"id": ident, "title": f["title"], "kind": f["kind"], "priority": f.get("priority") or B.default_priority,
             "status": "open", "created": f.get("date") or today(), "next": bool(f.get("next")),
             "name": f.get("name") or "", "size": f.get("size") or "", "needs": f.get("needs") or "", "depends": list(f.get("depends", [])),
-            "relates": list(f.get("relates", [])), "decisions": list(f.get("decisions", [])),
+            "relates": list(f.get("relates", [])), "found": list(f.get("found") or []),
+            "decisions": list(f.get("decisions", [])),
             "files": list(f.get("files", []))}
     pairs = [("Description", f.get("description") or "(to write: what, why, where to start)"),
              ("Acceptance criteria", "\n".join(f"- {x}" for x in f.get("accept", [])) or "(to write: when is it done)"),
              ("Notes", f.get("note") or "")]
     return Item(B.card_path(ident), meta, join_sections(pairs))
+
+
+_BRANCH_ID = re.compile(r"(?<![A-Za-z0-9])([A-Za-z]+)-(\d+)(?![0-9])")
+
+
+def worked_on_here(B):
+    """(id, how) of the card the work in this checkout is on, when that is plain: the one card active in this
+    checkout (its file says so, or a claim made here), else the first card whose id the branch's name holds
+    (claude/t-142-next-load: T-142). None when neither says."""
+    where = checkout_of(B)[1]
+    active = [c for c in B.cards.values() if c.open and (c.status == "active" or any(
+        e["card"] == c.id and _same(e.get("where") or "", where) for e in live_claims(B)))]
+    if len(active) == 1:
+        return active[0].id, "the card active here"
+    branch = _git(B.root, "symbolic-ref", "--short", "HEAD")      # none when HEAD is detached
+    kinds = {k.casefold(): k for k in B.kinds}
+    for m in _BRANCH_ID.finditer(branch or ""):
+        ident = f"{kinds.get(m.group(1).casefold(), '?')}-{int(m.group(2))}"
+        if ident in B.cards and B.cards[ident].status != "moved":
+            return ident, f"from the branch name {branch}; --found none leaves it out"
+    return None
+
+
+def _found_for(B, given):
+    """([ids], how) for a new card's found: the ids given (`none`: no card), else worked_on_here's, with how it was
+    found ("" when given)."""
+    if given:
+        ids = [i for i in given if i.casefold() != "none"]
+        if ids and len(ids) < len(given):
+            raise TodoError("--found none is alone: no card, or give ids")
+        return ids, ""
+    guess = worked_on_here(B)
+    return ([guess[0]], guess[1]) if guess else ([], "")
 
 
 def _record_ids(values):
@@ -1409,7 +1457,7 @@ def _check_kind_priority(B, kind, pr):
 
 # The options of `todo new` that describe one card, with their argparse defaults (--from-file takes none of them).
 NEW_CARD_OPTIONS = {"name": "", "priority": None, "size": "", "needs": "", "description": None, "accept": [], "depends": [], "relates": [],
-                    "decisions": [], "files": [], "note": None, "next": False, "date": None}
+                    "found": None, "decisions": [], "files": [], "note": None, "next": False, "date": None}
 
 
 def cmd_new(a):
@@ -1426,7 +1474,8 @@ def cmd_new(a):
     problems = _check_kind_priority(B, a.kind, a.priority)
     if problems:
         raise TodoError(problems[0])
-    _ids_exist(B, a.depends + a.relates)
+    a.found, found_how = _found_for(B, a.found)
+    _ids_exist(B, a.depends + a.relates + a.found)
     a.decisions = _record_ids(a.decisions)
     problems = B.decision_problems(a.decisions)
     if problems:
@@ -1445,6 +1494,7 @@ def cmd_new(a):
             it.save(CARD_FIELDS)
     warn_clashes(book)
     passed = f"\n({book.passed(ident)})" if book.passed(ident) else ""
+    passed += f"\nfound while working on {', '.join(a.found)} ({found_how})" if found_how else ""
     if a.dry_run:
         print(f"{ident}  {a.title}\n(dry run: nothing written; it would be {it.path}){passed}")
         return
@@ -1460,6 +1510,7 @@ FILE_FIELDS = {
     "size": (str, "a text"), "needs": (str, "a text"), "description": (str, "a text"),
     "accept": ((str, list), "a text or a list of texts"),
     "depends": (list, "a list of keys or ids"), "relates": (list, "a list of keys or ids"),
+    "found": (list, "a list of keys or ids"),
     "decisions": (list, "a list of decision record ids"),
     "files": (list, "a list of paths"), "note": (str, "a text"), "next": (bool, "true or false"),
     "date": (str, "a YYYY-MM-DD text"),
@@ -1555,7 +1606,7 @@ def parse_card_file(B, text, source="FILE", book=None):
             problems.append(f"{where}: no kind (give kind, or kind in [defaults])")
         else:
             problems += [f"{where}: {p}" for p in _check_kind_priority(B, f["kind"], f.get("priority"))]
-        for k in ("depends", "relates"):
+        for k in ("depends", "relates", "found"):
             for r in f.get(k, []):
                 if r not in keys and r not in B.cards:
                     problems.append(f"{where}: {k} names {r!r}, which is neither a key in this file nor a card")
@@ -1578,8 +1629,11 @@ def parse_card_file(B, text, source="FILE", book=None):
         if c.get("key"):
             ids[c["key"]] = ident
         out.append((ident, c.get("key", ""), f))
+    inferred = None if "found" in defaults else _found_for(B, None)
     for _, _, f in out:
-        for k in ("depends", "relates"):
+        if "found" not in f and inferred and inferred[0]:
+            f["found"], f["found_how"] = list(inferred[0]), inferred[1]
+        for k in ("depends", "relates", "found"):
             f[k] = list(dict.fromkeys(ids.get(r, r) for r in f.get(k, [])))
     return out
 
@@ -1597,8 +1651,11 @@ def new_from_file(a):
     warn_clashes(book)
     w = max(len(k or "-") for _, k in items)
     for it, key in items:
-        links = "".join(f"  {k} {', '.join(it.meta[k])}" for k in ("depends", "relates") if it.meta[k])
+        links = "".join(f"  {k} {', '.join(it.meta[k])}" for k in ("depends", "relates", "found") if it.meta[k])
         print(f"{key or '-':{w}s} -> {it.id:<7} {_clip(it.meta['title'], 70)}{links}")
+    how = next((f["found_how"] for _, _, f in cards if f.get("found_how")), "")
+    if how:
+        print(f"(found: {how}; found = [] in [defaults] leaves it out)")
     firsts = {}
     for it, _ in items:
         firsts.setdefault(it.meta["kind"], it.id)            # the first of each kind is the one a gap comes before
@@ -1703,7 +1760,7 @@ def _edit(B, it, a):
         if not isinstance(it.meta.get(k, []), list):
             raise TodoError(f"--add {k}: not a list field")
         vals = v if isinstance(v, list) else [v]
-        if k in ("depends", "relates", "cards"):
+        if k in ("depends", "relates", "found", "cards"):
             _ids_exist(B, vals)
         if k == "decisions":
             vals = _record_ids(vals)
@@ -1987,7 +2044,7 @@ def plan_move(S, T, ids, date, renumber=False, book=None):
     for c in moved:
         new = remap[c.id]
         meta, lost = dict(c.meta, id=new), []
-        for k in ("depends", "relates"):
+        for k in ("depends", "relates", "found"):
             meta[k] = [remap[r] for r in getattr(c, k) if r in mset]
             lost += [(k, r) for r in getattr(c, k) if r not in mset]
         recs = [r for r in c.decisions if isinstance(r, str)]
@@ -2011,10 +2068,10 @@ def plan_move(S, T, ids, date, renumber=False, book=None):
     for o in S.cards.values():
         if o.id in mset:
             continue
-        hits = [(k, r) for k in ("depends", "relates") for r in getattr(o, k) if r in mset]
+        hits = [(k, r) for k in ("depends", "relates", "found") for r in getattr(o, k) if r in mset]
         if not hits:
             continue
-        for k in ("depends", "relates"):
+        for k in ("depends", "relates", "found"):
             o.meta[k] = [r for r in getattr(o, k) if r not in mset]
         o.add_note(f"On {date} cards it links to moved to {_bname(T)}, so those links became this note (links do not "
                    "resolve across backlogs): " + "; ".join(f"{k} {_ref(T, remap[r])} (was {r})" for k, r in hits)
@@ -2985,6 +3042,7 @@ def build(prog=None):
     p.add_argument("--next", action="store_true", help="only cards marked do-this-next")
     p.add_argument("--file", nargs="+", metavar="GLOB", help="only cards whose files match (a glob or a substring)")
     p.add_argument("--relates", metavar="ID", help="only cards linked to ID, either way")
+    p.add_argument("--found", metavar="ID", help="only cards found while working on ID")
     p.add_argument("--decision", metavar="ID", help="only cards that name this decision record (0039)")
     p.add_argument("--grep", metavar="REGEX", help="only cards whose title or text matches (a Python regex, "
                                                      "case-insensitive; `a|b`, or grep's `a\\|b`)")
@@ -3013,6 +3071,9 @@ def build(prog=None):
     p.add_argument("--accept", action="append", default=[], metavar="TEXT", help="an acceptance criterion (repeatable)")
     p.add_argument("--depends", nargs="+", default=[], metavar="ID", help="cards that must be done first")
     p.add_argument("--relates", nargs="+", default=[], metavar="ID", help="related cards")
+    p.add_argument("--found", nargs="+", metavar="ID",
+                   help="the cards whose work turned this one up (default: the card worked on here when that is "
+                        "plain: the one active in this checkout, else the one the branch is named for); none: no card")
     p.add_argument("--decisions", nargs="+", default=[], metavar="ID",
                    help="decision records it rests on, by id: 0039,0043 or 0039 0043 (todo.toml [decisions])")
     p.add_argument("--files", nargs="+", default=[], metavar="PATH", help="relevant files")
