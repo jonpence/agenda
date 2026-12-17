@@ -8,6 +8,7 @@ and calls set_host(); everything that is the host's (how a backlog is found beyo
 --to` takes, the names of environment variables, the agent brief) goes through HOST.
 """
 import argparse
+import copy
 import datetime
 import fnmatch
 import glob
@@ -526,14 +527,6 @@ class Backlog:
     def sort_key(c):
         m = ID_RE.match(c.id)
         return (int(c.priority), c.created or "9999", m.group(1) if m else c.id, int(m.group(2)) if m else 0)
-
-    def next_id(self, kind):
-        nums = [int(ID_RE.match(i).group(2)) for i in self.cards if ID_RE.match(i) and ID_RE.match(i).group(1) == kind]
-        return f"{kind}-{max(nums, default=0) + 1}"
-
-    def next_note_id(self):
-        nums = [int(NOTE_RE.match(i).group(1)) for i in self.notes if NOTE_RE.match(i)]
-        return f"N-{max(nums, default=0) + 1}"
 
     def card_path(self, ident):
         return os.path.join(self.root, f"{ident}.md")
@@ -1324,11 +1317,14 @@ def cmd_handoff(a):
             if bool(c.next) != want:
                 c.meta["next"] = want
                 c.save(CARD_FIELDS)
-    ident = B.next_note_id()
-    meta = {"id": ident, "title": a.title or f"Handoff {a.date or today()}", "created": a.date or today(),
-            "author": a.author or "", "cards": list(dict.fromkeys(a.ids + a.next)), "pinned": True, "handoff": True}
-    it = Item(B.note_path(ident), meta, text)
-    it.save(NOTE_FIELDS)
+    with IdBook(B) as book:
+        ident = book.next_note()
+        meta = {"id": ident, "title": a.title or f"Handoff {a.date or today()}", "created": a.date or today(),
+                "author": a.author or "", "cards": list(dict.fromkeys(a.ids + a.next)), "pinned": True,
+                "handoff": True}
+        it = Item(B.note_path(ident), meta, text)
+        it.save(NOTE_FIELDS)
+    warn_clashes(book)
     marked = sorted((c.id for c in B.cards.values() if c.next and c.open), key=lambda i: B.sort_key(B.cards[i]))
     print(f"{ident}  {meta['title']}  (pinned; `{HOST.name} next` shows it first)\nwrote {it.path}")
     if retired:
@@ -1440,15 +1436,19 @@ def cmd_new(a):
     problems = _check_name(B, a.name)
     if problems:
         raise TodoError("--" + problems[0])
-    ident = B.next_id(a.kind)
     fields = {k: getattr(a, k) for k in NEW_CARD_OPTIONS} | {"kind": a.kind, "title": a.title}
     fields |= {k: _text(fields[k], f"--{k}") for k in ("description", "note")}
-    it = _new_card(B, ident, fields)
+    with IdBook(B, write=not a.dry_run) as book:
+        ident = book.next(a.kind)
+        it = _new_card(B, ident, fields)
+        if not a.dry_run:
+            it.save(CARD_FIELDS)
+    warn_clashes(book)
+    passed = f"\n({book.passed(ident)})" if book.passed(ident) else ""
     if a.dry_run:
-        print(f"{ident}  {a.title}\n(dry run: nothing written; it would be {it.path})")
+        print(f"{ident}  {a.title}\n(dry run: nothing written; it would be {it.path}){passed}")
         return
-    it.save(CARD_FIELDS)
-    print(f"{ident}  {a.title}\nwrote {it.path}")
+    print(f"{ident}  {a.title}\nwrote {it.path}{passed}")
 
 
 # --- todo new --from-file -------------------------------------------------------------------------------------------
@@ -1503,10 +1503,10 @@ def _cycles(deps):
     return out
 
 
-def parse_card_file(B, text, source="FILE"):
+def parse_card_file(B, text, source="FILE", book=None):
     """Check a --from-file TOML text against the backlog `B` and give its cards to write: [(id, key or "", fields)],
-    keys in depends and relates already replaced by the new ids. Raises TodoError listing every problem, so nothing
-    is written unless the whole file is sound."""
+    keys in depends and relates already replaced by the new ids, given by `book` (an open IdBook; None: one that
+    records nothing). Raises TodoError listing every problem, so nothing is written unless the whole file is sound."""
     try:
         data = tomllib.loads(text)
     except tomllib.TOMLDecodeError as e:
@@ -1543,7 +1543,7 @@ def parse_card_file(B, text, source="FILE"):
     if problems:
         raise TodoError("\n".join(problems))
     # every field is the right type from here on
-    merged, next_num, out, names = [], {}, [], {}
+    merged, out, names = [], [], {}
     for n, c in enumerate(cards, 1):
         f = {**defaults, **c}
         f["accept"] = [f["accept"]] if isinstance(f.get("accept"), str) else f.get("accept", [])
@@ -1569,13 +1569,12 @@ def parse_card_file(B, text, source="FILE"):
         problems.append(f"{source}: depends goes round in a cycle: {' -> '.join(cyc)}")
     if problems:
         raise TodoError("\n".join(problems))
+    if book is None:
+        with IdBook(B, write=False) as book:
+            return parse_card_file(B, text, source, book)
     ids = {}
     for c, f in zip(cards, merged):
-        kind = f["kind"]
-        if kind not in next_num:
-            next_num[kind] = int(ID_RE.match(B.next_id(kind)).group(2))
-        ident = f"{kind}-{next_num[kind]}"
-        next_num[kind] += 1
+        ident = book.next(f["kind"])
         if c.get("key"):
             ids[c["key"]] = ident
         out.append((ident, c.get("key", ""), f))
@@ -1589,15 +1588,23 @@ def new_from_file(a):
     B = _load(a)
     source = "stdin" if a.from_file == "-" else a.from_file
     text = read_stdin() if a.from_file == "-" else read_file(a.from_file, "--from-file")
-    cards = parse_card_file(B, text, source)
-    items = [(_new_card(B, ident, f), key) for ident, key, f in cards]
+    with IdBook(B, write=not a.dry_run) as book:
+        cards = parse_card_file(B, text, source, book)
+        items = [(_new_card(B, ident, f), key) for ident, key, f in cards]
+        if not a.dry_run:
+            for it, _ in items:
+                it.save(CARD_FIELDS)
+    warn_clashes(book)
     w = max(len(k or "-") for _, k in items)
-    if not a.dry_run:
-        for it, _ in items:
-            it.save(CARD_FIELDS)
     for it, key in items:
         links = "".join(f"  {k} {', '.join(it.meta[k])}" for k in ("depends", "relates") if it.meta[k])
         print(f"{key or '-':{w}s} -> {it.id:<7} {_clip(it.meta['title'], 70)}{links}")
+    firsts = {}
+    for it, _ in items:
+        firsts.setdefault(it.meta["kind"], it.id)            # the first of each kind is the one a gap comes before
+    for ident in firsts.values():
+        if book.passed(ident):
+            print(f"({book.passed(ident)})")
     print(f"\n{len(items)} card(s) " + ("(dry run: nothing written)" if a.dry_run else f"written to {B.root}"))
 
 
@@ -1782,12 +1789,17 @@ def _text(t, option="TEXT"):
 def cmd_annotate(a):
     B = _load(a)
     _ids_exist(B, a.ids)
-    ident = B.next_note_id()
-    meta = {"id": ident, "title": a.title, "created": a.date or today(), "author": a.author or "", "cards": a.ids,
-            "pinned": a.pin}
-    it = Item(B.note_path(ident), meta, _text(a.note, "--note") if a.note else "")
-    it.save(NOTE_FIELDS)
+    text = _text(a.note, "--note") if a.note else ""
+    with IdBook(B) as book:
+        ident = book.next_note()
+        meta = {"id": ident, "title": a.title, "created": a.date or today(), "author": a.author or "",
+                "cards": a.ids, "pinned": a.pin}
+        it = Item(B.note_path(ident), meta, text)
+        it.save(NOTE_FIELDS)
+    warn_clashes(book)
     print(f"{ident}  {a.title}\nwrote {it.path}")
+    if book.passed(ident, note=True):
+        print(f"({book.passed(ident, note=True)})")
 
 
 def cmd_notes(a):
@@ -1913,14 +1925,14 @@ def _show_cmd(B, ident):
     return HOST.show_cmd(B.key, B.root, ident)
 
 
-def _ids_for(olds, taken, renumber):
+def _ids_for(olds, taken, renumber, floor=None):
     """{old id: id in the target}: each keeps its id unless `taken` has it (or renumber), else the next number of its
-    prefix above everything taken or kept."""
+    prefix above everything taken or kept and above floor ({prefix: the highest number given there})."""
     def split(i):
         m = ID_RE.match(i)
         return (m.group(1), int(m.group(2))) if m else (i, 0)
     out = {} if renumber else {o: o for o in olds if o not in taken}
-    top = {}
+    top = dict(floor or {})
     for i in [*taken, *out.values()]:
         k, n = split(i)
         top[k] = max(top.get(k, 0), n)
@@ -1932,18 +1944,26 @@ def _ids_for(olds, taken, renumber):
     return out
 
 
-def plan_move(S, T, ids, date, renumber=False):
+def plan_move(S, T, ids, date, renumber=False, book=None):
     """Move the cards `ids` of backlog S to backlog T, in memory: {"remap": {old id: new id}, "cards": [(old, new
     Item)], "notes": [(old, new Item, ids that stay)], "cut": [(card id, field, id)], "skipped": [handoff ids],
     "save": [(Item, field order) to write, T's first]}. S's items are changed in place (stubs replace the moved
-    cards in S.cards); T is not touched."""
+    cards in S.cards); T is not touched. book: an open IdBook of T, whose ids the new ones keep clear of (a card keeps
+    its id only when no worktree or branch of T's repository has it either) and which records them."""
     moved = sorted((S.cards[i] for i in dict.fromkeys(ids)), key=lambda c: Backlog.sort_key(c)[2:])
     mset = {c.id for c in moved}
-    remap = _ids_for([c.id for c in moved], set(T.cards), renumber)
+    floor, elsewhere = (book.top, book.used_elsewhere()) if book else ({}, set())
+    remap = _ids_for([c.id for c in moved], set(T.cards) | elsewhere, renumber, floor)
     named = [n for n in S.notes.values() if mset & set(n.cards)]
     notes = sorted((n for n in named if not n.handoff), key=lambda n: int(NOTE_RE.match(n.id).group(1))
                    if NOTE_RE.match(n.id) else 0)
-    remap |= _ids_for([n.id for n in notes], set(T.notes), renumber)
+    remap |= _ids_for([n.id for n in notes], set(T.notes) | {i for i in elsewhere if NOTE_RE.match(i)}, renumber,
+                      {"N": floor.get(NOTES_KEY, 0)})
+    if book:
+        for c in moved:
+            book.take(remap[c.id])
+        for n in notes:
+            book.take(remap[n.id], note=True)
 
     def carry(text):
         """Text going from S to T: ids that moved get their new ids, ids that stay read KEY:ID, T's own KEY:ID ID."""
@@ -2026,7 +2046,6 @@ def _record_ref(B, ident):
 
 
 def cmd_move(a):
-    import copy
     S = _load(a)
     T = Backlog(move_target(a.to))
     if _same(S.root, T.root):
@@ -2052,10 +2071,17 @@ def cmd_move(a):
         problems.append(f"priority {p!r} is not one of {_bname(T)}'s {sorted(T.priorities)}")
     if problems:
         raise TodoError("\n".join(problems))
+    with IdBook(T, write=not a.dry_run) as book:
+        _move(a, S, T, book)
+    warn_clashes(book)
+
+
+def _move(a, S, T, book):
+    """The rest of `move`, with T's ids open in `book` (recorded when it closes without an error)."""
     before_s, before_t = set(S.check()), set(T.check())
     was_next = any(S.cards[i].next and S.cards[i].open for i in a.ids)
     old_open = {i: c.open for i, c in S.cards.items()}       # before the stubs replace the moved cards
-    plan = plan_move(S, T, a.ids, a.date or today(), renumber=a.renumber)
+    plan = plan_move(S, T, a.ids, a.date or today(), renumber=a.renumber, book=book)
     new_cards, new_notes = [it for _, it in plan["cards"]], [it for _, it, _ in plan["notes"]]
     taken = [it.path for it in new_cards + new_notes if os.path.exists(it.path)]
     if taken:
@@ -2166,6 +2192,41 @@ def _read_claims():
     return [e for e in entries if isinstance(e, dict) and e.get("card") and _age(e) is not None and _age(e) <= limit]
 
 
+def _take_lock(lock):
+    """Hold the lock file `lock` (made beside the state it guards), waiting up to 10 s; one left by a run that died
+    (older than 30 s) is taken over."""
+    os.makedirs(os.path.dirname(lock), exist_ok=True)
+    deadline = time.monotonic() + 10
+    while True:
+        try:
+            os.close(os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+            return
+        except OSError:
+            try:
+                if time.time() - os.path.getmtime(lock) > 30:      # left by a run that died
+                    os.remove(lock)
+                    continue
+            except OSError:
+                pass
+            if time.monotonic() > deadline:
+                raise TodoError(f"{lock} is held by another run: try again (delete it if nothing is running)") from None
+            time.sleep(0.05)
+
+
+def _drop_lock(lock):
+    try:
+        os.remove(lock)
+    except OSError:
+        pass
+
+
+def _write_json(path, obj):
+    """Write a state file whole: to a .tmp beside it, then in its place, so a reader never sees half of it."""
+    with open(path + ".tmp", "w", encoding="utf-8", newline="\n") as f:
+        json.dump(obj, f, indent=1)
+    os.replace(path + ".tmp", path)
+
+
 class _Claims:
     """The machine's claims, locked for a change: `with _Claims() as entries:` gives the list, and what it holds on
     leaving is written back. The lock is a file beside claims.json, held for the length of the block."""
@@ -2173,37 +2234,16 @@ class _Claims:
     def __enter__(self):
         self.path = _claims_file()
         self.lock = self.path + ".lock"
-        os.makedirs(os.path.dirname(self.path), exist_ok=True)
-        deadline = time.monotonic() + 10
-        while True:
-            try:
-                os.close(os.open(self.lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
-                break
-            except OSError:
-                try:
-                    if time.time() - os.path.getmtime(self.lock) > 30:      # left by a run that died
-                        os.remove(self.lock)
-                        continue
-                except OSError:
-                    pass
-                if time.monotonic() > deadline:
-                    raise TodoError(f"{self.lock} is held by another run: try again (delete it if nothing is "
-                                    "running)") from None
-                time.sleep(0.05)
+        _take_lock(self.lock)
         self.entries = _read_claims()
         return self.entries
 
     def __exit__(self, exc_type, *_):
         try:
             if exc_type is None:
-                with open(self.path + ".tmp", "w", encoding="utf-8", newline="\n") as f:
-                    json.dump({"claims": self.entries}, f, indent=1)
-                os.replace(self.path + ".tmp", self.path)
+                _write_json(self.path, {"claims": self.entries})
         finally:
-            try:
-                os.remove(self.lock)
-            except OSError:
-                pass
+            _drop_lock(self.lock)
 
 
 def _live_here(B, e):
@@ -2291,6 +2331,248 @@ def release(B, card, names=None):
             es.remove(e)
     B._claims = None
     return [e.get("name", "") for e in gone]
+
+
+# --- ids: a number never given twice in one repository on this machine ----------------------------------------------
+# Counted from this checkout's files alone, two worktrees of one repository (or a branch not yet merged) give out the
+# same number. So the ids given are recorded on this machine per repository (the key claims use): AGENDA_HOME/ids.json
+# holds the highest number given of each kind, and the next is above both it and this checkout's cards. The first time
+# a repository is seen, that record starts from the cards in every worktree on disk and on every branch. It is a file
+# of its own, not a key in claims.json, which an older agenda rewrites whole.
+
+NOTES_KEY = "notes"     # the record's key for annotations (N-<n>), apart from the card kinds
+
+
+def _ids_file():
+    return os.path.join(HOST.state_dir(), "ids.json")
+
+
+def _read_ids():
+    """{repository: {kind: highest number given}} (a damaged or missing file is nothing given)."""
+    try:
+        with open(_ids_file(), encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    repos = data.get("repos") if isinstance(data, dict) else None
+    if not isinstance(repos, dict):
+        return {}
+    return {r: {k: n for k, n in tops.items() if isinstance(n, int)} for r, tops in repos.items()
+            if isinstance(tops, dict)}
+
+
+def _id_key(ident, note=False):
+    """(the record's key, the number) of a card id (T-6: T, 6) or an annotation id (N-3: notes, 3); (None, 0) for
+    anything else."""
+    m = (NOTE_RE if note else ID_RE).match(ident)
+    if not m:
+        return None, 0
+    return (NOTES_KEY, int(m.group(1))) if note else (m.group(1), int(m.group(2)))
+
+
+def _front_title(text):
+    """The title in a card file's front matter, or "" when it has none that reads."""
+    text = text.replace("\r\n", "\n").lstrip("﻿")
+    if not text.startswith(FENCE + "\n"):
+        return ""
+    end = text.find("\n" + FENCE, len(FENCE))
+    try:
+        title = tomllib.loads(text[len(FENCE) + 1:end if end >= 0 else len(text)]).get("title", "")
+    except tomllib.TOMLDecodeError:
+        return ""
+    return title if isinstance(title, str) else ""
+
+
+def _git_input(folder, data, *args):
+    """git's output for a command reading `data` on stdin, or None when git fails."""
+    try:
+        r = subprocess.run(["git", "-C", folder, *args], input=data, capture_output=True, timeout=60,
+                           encoding="utf-8", errors="replace")
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return r.stdout if r.returncode == 0 else None
+
+
+NOT_COMMITTED = " (not committed)"     # ends a `where` of seen_elsewhere for a file git does not have yet
+
+
+def _not_committed(top, prefix):
+    """The paths (from the top, / separators) of the files under `prefix` in the worktree at `top` that git has not
+    been told of."""
+    listing = _git(top, "ls-files", "--others", "--exclude-standard", "--full-name", "--", prefix or ".") or ""
+    return set(listing.splitlines())
+
+
+def seen_elsewhere(B):
+    """(cards, top, prefix): the cards and annotations of backlog B's repository outside this checkout, {(key,
+    number): {(id, title): [where]}}, from the backlog folder of every other worktree on disk (a file not committed
+    there says so: NOT_COMMITTED) and of every local and remote-tracking branch; this checkout's top folder; and the
+    backlog folder's path from it ("todo/"). ({}, None, "") outside git."""
+    top = _git(B.root, "rev-parse", "--show-toplevel")
+    if not top:
+        return {}, None, ""
+    rel = os.path.relpath(os.path.realpath(B.root), os.path.realpath(top)).replace("\\", "/")
+    prefix = "" if rel == "." else rel + "/"
+    out = {}
+
+    def add(path, title, where):
+        name = os.path.splitext(os.path.basename(path))[0]
+        note = os.path.basename(os.path.dirname(path)) == "notes"
+        key = _id_key(name, note)
+        if key[0]:
+            out.setdefault(key, {}).setdefault((name, title), []).append(where)
+    for line in (_git(B.root, "worktree", "list", "--porcelain") or "").splitlines():
+        wt = line[len("worktree "):] if line.startswith("worktree ") else None
+        if not wt or _same(wt, top):
+            continue
+        folder = os.path.join(wt, rel)
+        new = _not_committed(wt, prefix)
+        for p in glob.glob(os.path.join(folder, "*.md")) + glob.glob(os.path.join(folder, "notes", "N-*.md")):
+            mark = NOT_COMMITTED if prefix + os.path.relpath(p, folder).replace("\\", "/") in new else ""
+            try:
+                with open(p, encoding="utf-8-sig") as f:
+                    add(p, _front_title(f.read()), f"worktree {wt}{mark}")
+            except (OSError, UnicodeDecodeError):
+                continue
+    blobs = {}
+    for ref in (_git(B.root, "for-each-ref", "--format=%(refname:short)", "refs/heads", "refs/remotes") or "").split():
+        listing = _git(B.root, "ls-tree", "-r", "--full-tree", ref, "--", prefix or ".") or ""
+        for line in listing.splitlines():
+            meta, _, path = line.partition("\t")
+            bits = meta.split()
+            rest = path[len(prefix):]
+            if len(bits) == 3 and bits[1] == "blob" and path.startswith(prefix) and (
+                    "/" not in rest or (rest.startswith("notes/") and rest.count("/") == 1)):
+                blobs.setdefault(bits[2], (path, []))[1].append(f"branch {ref}")
+    if blobs:
+        shas = list(blobs)
+        text = _git_input(B.root, "".join(s + "\n" for s in shas), "cat-file", "--batch") or ""
+        pos = 0
+        for sha in shas:
+            nl = text.find("\n", pos)
+            head = text[pos:nl].split() if nl >= 0 else []
+            if len(head) != 3 or head[0] != sha:
+                break                             # not what was asked for: leave the rest untitled
+            size = int(head[2])
+            body = text[nl + 1:nl + 1 + size]     # a character count, which is the byte count for the ASCII heads
+            pos = nl + 1 + size + 1
+            path, refs = blobs.pop(sha)
+            for where in refs:
+                add(path, _front_title(body), where)
+        for path, refs in blobs.values():
+            for where in refs:
+                add(path, "", where)
+    return out, top, prefix
+
+
+class IdBook:
+    """The ids given in backlog B's repository on this machine, for giving more. `with IdBook(B) as book:` then
+    `book.next("T")` gives T-<n> above every T id recorded or on file here, `book.take("T-9")` counts an id given some
+    other way, `book.next_note()` gives an annotation's id. On leaving without an error it records what it gave, under
+    a lock held for the block, so two runs at once never give one number. write=False (a dry run) gives the same ids,
+    takes no lock and records nothing. The first time it meets a repository it reads every worktree and branch
+    (seen_elsewhere), and `clashes` then names each id that is two different cards there."""
+
+    def __init__(self, B, write=True):
+        self.B, self.write, self.clashes, self._seen = B, write, [], None
+
+    def __enter__(self):
+        self.path = _ids_file()
+        self.lock = self.path + ".lock"
+        if self.write:
+            _take_lock(self.lock)
+        try:
+            self.repos = _read_ids()
+            self.repo = checkout_of(self.B)[0]
+            self.local = {}
+            for ident in self.B.cards:
+                self._raise(self.local, *_id_key(ident))
+            for ident in self.B.notes:
+                self._raise(self.local, *_id_key(ident, note=True))
+            self.top = dict(self.repos.get(self.repo, {}))
+            if self.repo not in self.repos:
+                self._seed()
+            for k, n in self.local.items():
+                self._raise(self.top, k, n)
+        except BaseException:
+            if self.write:
+                _drop_lock(self.lock)
+            raise
+        return self
+
+    @staticmethod
+    def _raise(tops, key, n):
+        if key:
+            tops[key] = max(tops.get(key, 0), n)
+
+    def used_elsewhere(self):
+        """The ids of the cards and annotations in the repository's other worktrees and branches (read once)."""
+        if self._seen is None:
+            self._seen = seen_elsewhere(self.B)
+        return {ident for cards in self._seen[0].values() for ident, _ in cards}
+
+    def _seed(self):
+        self.used_elsewhere()
+        seen, top, prefix = self._seen
+        mine_new = _not_committed(top, prefix) if top else set()
+        for (key, n), cards in sorted(seen.items()):
+            self._raise(self.top, key, n)
+            here = self.B.cards.get(f"{key}-{n}") if key != NOTES_KEY else self.B.notes.get(f"N-{n}")
+            titles = {t for (_, t) in cards if t} | ({here.title} if here is not None and here.title else set())
+            if len(titles) > 1 and self._made(top, prefix, key, n, cards, here, mine_new) > 1:
+                ident = here.id if here is not None else next(iter(cards))[0]
+                where = ([f'"{here.title}" here'] if here is not None else []) + [
+                    f'"{t}" in {", ".join(ws[:2])}{" and more" if len(ws) > 2 else ""}'
+                    for (_, t), ws in sorted(cards.items()) if t and (here is None or t != here.title)]
+                self.clashes.append(f"{ident} is {len(titles)} different cards: {'; '.join(where)}")
+
+    @staticmethod
+    def _made(top, prefix, key, n, cards, here, mine_new):
+        """How many times a card (or annotation) of this id was made: the commits that added its file, on any branch,
+        and the distinct titles it has where it is not committed yet. A card renamed on one branch was made once."""
+        path = prefix + (f"notes/N-{n}.md" if key == NOTES_KEY else f"{key}-{n}.md")
+        adds = set((_git(top, "log", "--all", "--diff-filter=A", "--format=%H", "--", path) or "").split())
+        new = {t for (_, t), ws in cards.items() if any(w.endswith(NOT_COMMITTED) for w in ws)}
+        if here is not None and path in mine_new:
+            new.add(here.title)
+        return len(adds) + len(new)
+
+    def next(self, key):
+        n = self.top.get(key, 0) + 1
+        self.top[key] = n
+        return f"N-{n}" if key == NOTES_KEY else f"{key}-{n}"
+
+    def next_note(self):
+        return self.next(NOTES_KEY)
+
+    def take(self, ident, note=False):
+        self._raise(self.top, *_id_key(ident, note))
+
+    def passed(self, ident, note=False):
+        """Words for the numbers below `ident` that this checkout has no card for, because they were given elsewhere
+        (in another worktree, on a branch): "" when it follows this checkout's own."""
+        key, n = _id_key(ident, note)
+        mine = self.local.get(key, 0)
+        if n <= mine + 1:
+            return ""
+        kind = "N" if key == NOTES_KEY else key
+        gap = f"{kind}-{mine + 1}" if n == mine + 2 else f"{kind}-{mine + 1} to {kind}-{n - 1}"
+        return f"{gap} given already in another worktree or on a branch"
+
+    def __exit__(self, exc_type, *_):
+        try:
+            if exc_type is None and self.write:
+                self.repos[self.repo] = self.top
+                _write_json(self.path, {"repos": self.repos})
+        finally:
+            if self.write:
+                _drop_lock(self.lock)
+
+
+def warn_clashes(book):
+    for c in book.clashes:
+        print(f"warning: {c}. Ids are given on this machine so that this does not happen again; this one came before "
+              "that, so rename one of them by hand.", file=sys.stderr)
 
 
 # --- todo brief -----------------------------------------------------------------------------------------------------
