@@ -1506,3 +1506,19 @@ def test_the_words_for_settled_are_the_backlogs_to_name(backlog, capsys):
     with open(os.path.join(d, "todo.toml"), encoding="utf-8") as f:
         assert 'settled = "Decided in"' in f.read()
     assert T.Backlog(d).records()["0045"].closed == 1
+
+
+def test_check_names_a_record_an_open_cards_text_names_and_its_decisions_do_not(decided, capsys):
+    d = decided
+    run(capsys, "new", "--dir", d, "T", "rests on 0043 in its text", "--description",
+        "As record 0039 says, and see 0043-x.md. Not 2026-01-03, not 39, not 10039, not v0039.")
+    rc, out = run(capsys, "check", "--dir", d)
+    ident = max(T.Backlog(d).cards, key=lambda i: int(i.split("-")[1]))
+    assert rc == 1 and (f"{ident}.md: its text names decision records 0043, 0039, which its decisions field does "
+                        f"not: `agenda edit {ident} --add decisions=0043,0039`") in out
+    run(capsys, "edit", "--dir", d, ident, "--add", "decisions=0043,0039")
+    assert run(capsys, "check", "--dir", d)[0] == 0
+    run(capsys, "edit", "--dir", d, ident, "--remove", "decisions=0039", "--note", "per record 0039")
+    assert run(capsys, "check", "--dir", d)[0] == 1                           # Notes count: they say what it rests on
+    run(capsys, "done", "--dir", d, ident)
+    assert run(capsys, "check", "--dir", d)[0] == 0                           # a closed card is history

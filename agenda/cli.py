@@ -40,6 +40,9 @@ NEEDS = ("routine", "design")
 # headed `unsettled` (default "Not settled") says what it left open. A card names records in its field `decisions`.
 # A line of that section whose last sentence begins with `settled` (default "Settled by") has since been settled.
 RECORD_RE = re.compile(r"^(\d+)-.*\.md$")
+_RECORD_NUM = re.compile(r"(?<![\w.])(\d+)(?![\w])")     # a number in a card's text that may be a record's id
+# How `move` begins the line naming records of the backlog a card came from: not this backlog's, so not read as its.
+FOREIGN_RECORDS = "The decision records it named are "
 UNSETTLED = "Not settled"
 SETTLED = "Settled by"
 NOTE_FIELDS = ["id", "title", "created", "author", "cards", "pinned", "handoff"]
@@ -633,6 +636,21 @@ class Backlog:
         recs = self.records()
         return [(r, recs.get(r)) for r in c.decisions if isinstance(r, str)]
 
+    def records_in_text(self, c):
+        """The decision records card c's title and text name (a number that is a record's id, not in a date) that its
+        decisions field does not, in order. [] with no [decisions] table."""
+        recs = self.records() if self.decisions_path is not None else {}
+        if not recs:
+            return []
+        text = re.sub(re.escape(FOREIGN_RECORDS) + r"[^\n]*", "", c.title + "\n" + c.body)
+        dates = [m.span() for m in DATE_RE.finditer(text)]
+        out = []
+        for m in _RECORD_NUM.finditer(text):
+            r = m.group(1)
+            if r in recs and r not in c.decisions and r not in out and not any(a <= m.start() < b for a, b in dates):
+                out.append(r)
+        return out
+
     def decision_problems(self, ids):
         """What is wrong with naming these record ids on a card ([] when nothing is)."""
         if not ids:
@@ -726,6 +744,11 @@ class Backlog:
                 out.append(f"{where}: decisions must be a list of decision record ids (texts), not {ds!r}")
             else:
                 out += [f"{where}: {p}" for p in self.decision_problems(ds)]
+                unnamed = self.records_in_text(c) if c.open else []
+                if unnamed:
+                    out.append(f"{where}: its text names decision record{'s' if len(unnamed) > 1 else ''} "
+                               f"{', '.join(unnamed)}, which its decisions field does not: `{HOST.name} edit {i} "
+                               f"--add decisions={','.join(unnamed)}`")
             if c.needs and c.needs not in NEEDS:
                 out.append(f"{where}: needs {c.needs!r} is not one of {', '.join(NEEDS)}")
             if c.name not in ("", None) and not (isinstance(c.name, str) and NAME_RE.fullmatch(c.name)):
@@ -2210,7 +2233,7 @@ def plan_move(S, T, ids, date, renumber=False, book=None):
         it.add_note(f"Moved from {_ref(S, c.id)} on {date}." + (
             " Its links to cards that stayed there became this note (links do not resolve across backlogs): "
             + "; ".join(f"{k} {_ref(S, r)}" for k, r in lost) + "." if lost else "") + (
-            f" The decision records it named are {_bname(S)}'s, not this backlog's, so they became this note: "
+            f" {FOREIGN_RECORDS}{_bname(S)}'s, not this backlog's, so they became this note: "
             + "; ".join(_record_ref(S, r) for r in gone) + "." if gone else ""))
         out["records"] += [(c.id, r) for r in gone]
         out["cut"] += [(c.id, k, r) for k, r in lost]
