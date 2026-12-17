@@ -21,6 +21,20 @@
     ],
     "blocked_by": [],
     "claims": [],
+    "criteria": [
+      {
+        "n": 1,
+        "text": "the key is read",
+        "verdict": null,
+        "reason": ""
+      },
+      {
+        "n": 2,
+        "text": "a bad key is an error",
+        "verdict": null,
+        "reason": ""
+      }
+    ],
     "path": "<backlog>/T-1.md",
     "body": "## Description\n\nWhat: read the key on 2026-01-02.\n\n```\nkey = \"x\"\n```\n\nThen **check** it.\n\n## Acceptance criteria\n\n- the key is read\n- a bad key is an error\n\n## Notes"
   },
@@ -44,6 +58,7 @@
     "files": [],
     "blocked_by": [],
     "claims": [],
+    "criteria": [],
     "path": "<backlog>/U-1.md",
     "body": "## Description\n\n(to write: what, why, where to start)\n\n## Acceptance criteria\n\n(to write: when is it done)\n\n## Notes"
   },
@@ -73,6 +88,7 @@
       "T-1"
     ],
     "claims": [],
+    "criteria": [],
     "path": "<backlog>/T-2.md",
     "body": "## Description\n\nBuilds on T-1.\n\n## Acceptance criteria\n\n(to write: when is it done)\n\n## Notes"
   },
@@ -96,6 +112,7 @@
     "files": [],
     "blocked_by": [],
     "claims": [],
+    "criteria": [],
     "path": "<backlog>/T-3.md",
     "body": "## Description\n\n(to write: what, why, where to start)\n\n## Acceptance criteria\n\n(to write: when is it done)\n\n## Notes\n\nDone 2026-01-04: tested by hand"
   }

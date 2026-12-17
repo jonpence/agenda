@@ -24,6 +24,14 @@
     "files": [],
     "blocked_by": [],
     "claims": [],
+    "criteria": [
+      {
+        "n": 1,
+        "text": "it is built",
+        "verdict": null,
+        "reason": ""
+      }
+    ],
     "path": "<backlog>/T-2.md",
     "body": "## Description\n\nPer the first.\n\n## Acceptance criteria\n\n- it is built\n\n## Notes",
     "records": [

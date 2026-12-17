@@ -31,8 +31,8 @@ Then **check** it.
 
 ## Acceptance criteria
 
-- the key is read
-- a bad key is an error
+1. the key is read
+2. a bad key is an error
 
 ## Notes
 

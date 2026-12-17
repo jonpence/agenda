@@ -231,6 +231,152 @@ def join_sections(pairs):
     return "\n\n".join((f"## {n}\n\n{t}" if t else f"## {n}") if n else t for n, t in pairs).strip("\n")
 
 
+# --- acceptance criteria and what was found of each ------------------------------------------------------------------
+# The criteria are the top-level list items of the section (- * + or 1.), or its whole text when it has none. `done`
+# asks a verdict of each and writes it as a task box: `- [x] text` met; `- [ ] text` with a sub-item `  - not met:
+# why` or `  - not checked: why`. The text of a criterion is never changed.
+
+CRITERIA = "Acceptance criteria"
+PLACEHOLDER_CRITERIA = "(to write"          # what `new` writes when no criterion is given: there are none yet
+VERDICTS = ("met", "not met", "not checked")
+_ITEM_RE = re.compile(r"^([-*+]|\d+[.)])[ \t]+(?:\[([ xX])\][ \t]+)?(.*)$")
+_VERDICT_RE = re.compile(r"^[ \t]+[-*+][ \t]+(not met|not checked):[ \t]*(.*)$", re.I)
+
+
+class Criterion:
+    """One acceptance criterion: its list marker, its first line and the lines under it, and its verdict (one of
+    VERDICTS, or None) with the reason for one not met or not checked."""
+
+    def __init__(self, marker, first, verdict=None, reason=""):
+        self.marker, self.first, self.rest, self.verdict, self.reason = marker, first, [], verdict, reason
+
+    @property
+    def text(self):
+        return "\n".join([self.first] + [ln.strip() for ln in self.rest if ln.strip()])
+
+    def render(self):
+        box = "[x]" if self.verdict == "met" else "[ ]" if self.verdict else ""
+        out = [f"{self.marker} {box + ' ' if box else ''}{self.first}"]
+        body = list(self.rest)
+        tail = []
+        while body and not body[-1].strip():
+            tail.insert(0, body.pop())
+        out += body
+        if self.verdict in ("not met", "not checked"):
+            out.append(f"  - {self.verdict}: {self.reason}")
+        return out + tail
+
+
+def criteria(text):
+    """(lead, [Criterion]) of an Acceptance criteria section: the lines before the first item, and the items. A
+    section with text but no item is one criterion; an empty one, or `new`'s placeholder, has none."""
+    if not text.strip() or text.strip().startswith(PLACEHOLDER_CRITERIA):
+        return [], []
+    lines = text.split("\n")
+    if not any(_ITEM_RE.match(ln) for ln in lines):
+        c = Criterion("-", lines[0].strip())
+        c.rest = ["  " + ln.strip() if ln.strip() else "" for ln in lines[1:]]
+        return [], [c]
+    lead, items = [], []
+    for ln in lines:
+        m = _ITEM_RE.match(ln)
+        if m:
+            box = (m.group(2) or "").lower()
+            items.append(Criterion(m.group(1), m.group(3), "met" if box == "x" else None))
+            items[-1].boxed = bool(m.group(2))
+            continue
+        v = _VERDICT_RE.match(ln)
+        if items and v and items[-1].verdict is None:
+            items[-1].verdict, items[-1].reason = v.group(1).lower(), v.group(2).strip()
+        elif items:
+            items[-1].rest.append(ln)
+        else:
+            lead.append(ln)
+    return lead, items
+
+
+def render_criteria(lead, items):
+    return "\n".join(lead + [ln for c in items for ln in c.render()]).strip("\n")
+
+
+def numbered_criteria(text):
+    """The section as `show` prints it: each criterion numbered (1. [x] text), so a verdict can name it."""
+    lead, items = criteria(text)
+    if not items:
+        return text
+    out = list(lead)
+    for n, c in enumerate(items, 1):
+        lines = c.render()
+        mark = c.marker
+        out.append(f"{n}." + lines[0][len(mark):])
+        out += lines[1:]
+    return "\n".join(out).strip("\n")
+
+
+def _verdict_args(a, count):
+    """{number: (verdict, reason)} from done's --met, --unmet and --unchecked; raises on a number that is not a
+    criterion, one given twice, or a reason missing."""
+    out, problems = {}, []
+
+    def put(n, verdict, reason=""):
+        if n in out:
+            problems.append(f"criterion {n} is given twice ({out[n][0]}, {verdict})")
+        out[n] = (verdict, reason)
+    rest = False
+    for x in a.met:
+        for part in str(x).replace(",", " ").split():
+            if part.casefold() == "all":
+                rest = True
+            elif part.isdigit():
+                put(int(part), "met")
+            else:
+                problems.append(f"--met {part!r}: criterion numbers (1 2 4), or all")
+    for opt, verdict in (("unmet", "not met"), ("unchecked", "not checked")):
+        for x in getattr(a, opt):
+            num, sep, why = x.partition(":")
+            if not num.strip().isdigit() or not sep or not why.strip():
+                problems.append(f"--{opt} {x!r}: give the criterion's number and why, as \"3: needs the window\"")
+                continue
+            put(int(num), verdict, why.strip())
+    bad = sorted(n for n in out if not 1 <= n <= count)
+    if bad:
+        problems.append(f"no criterion {', '.join(map(str, bad))}: the card has {count}")
+    if problems:
+        raise TodoError("\n".join(problems))
+    if rest:
+        for n in range(1, count + 1):
+            out.setdefault(n, ("met", ""))
+    return out
+
+
+def judge_criteria(c, a):
+    """Write done's verdicts into card c's criteria (in memory): gives the words for its Notes line ("3 met, 1 not
+    checked"), or "" when it has no criteria. Raises, listing the criteria, when one has no verdict (unless the card
+    is dropped)."""
+    lead, items = criteria(c.section(CRITERIA))
+    given = a.met or a.unmet or a.unchecked
+    if not items:
+        if given:
+            raise TodoError(f"{c.id} has no acceptance criteria to give verdicts on: leave out --met, --unmet and "
+                            "--unchecked")
+        return ""
+    for n, (verdict, reason) in _verdict_args(a, len(items)).items():
+        items[n - 1].verdict, items[n - 1].reason = verdict, reason
+    missing = [n for n, it in enumerate(items, 1) if it.verdict is None]
+    if missing and not a.drop:
+        listing = "\n".join(f"  {n}. {_clip(it.text.split(chr(10))[0], WIDTH - 6)}"
+                            + ("" if it.verdict is None else f"   ({it.verdict})") for n, it in enumerate(items, 1))
+        example = " ".join(str(n) for n in missing)
+        raise TodoError(
+            f"{c.id} has {len(items)} acceptance criteria; say of each whether it was met ({'criterion ' if len(missing) == 1 else 'criteria '}"
+            f"{', '.join(map(str, missing))} not yet):\n{listing}\n"
+            f"  `{HOST.name} done {c.id} --met {example} --note \"how it was verified\"` (--met all when every one was; "
+            "--unmet \"N: why\" for one that was not; --unchecked \"N: why\" for one nobody checked)")
+    c.set_section(CRITERIA, render_criteria(lead, items))
+    counts = [(v, sum(it.verdict == v for it in items)) for v in VERDICTS]
+    return ", ".join(f"{k} {v}" for v, k in counts if k)
+
+
 class Item:
     """A card or an annotation: front matter (meta) and a Markdown body."""
 
@@ -869,11 +1015,13 @@ def show_card(B, c, brief=False, skip_notes=()):
         out += [P.inline(ln) for ln in desc[:12]]
         if len(desc) > 12:
             out.append(P(f"  ... ({len(desc) - 12} more lines: {HOST.name} show {c.id})", "dim"))
-        acc = c.section("Acceptance criteria")
+        acc = c.section(CRITERIA)
         if acc:
-            out += ["", P.heading("## Acceptance criteria") if P.on else "Acceptance criteria:", P.body(acc)]
+            out += ["", P.heading("## Acceptance criteria") if P.on else "Acceptance criteria:",
+                    P.body(numbered_criteria(acc))]
     else:
-        out.append(P.body(c.body))
+        pairs = [(n, numbered_criteria(t) if n == CRITERIA else t) for n, t in split_sections(c.body)]
+        out.append(P.body(join_sections(pairs)))
     rel = B.related(c)
     if rel:
         w = id_width([r for r, _ in rel])
@@ -943,8 +1091,10 @@ def card_json(B, c, records=False):
     the live claims on it (this machine's); with records, the decision records it names (record_json)."""
     claims = [{k: e.get(k, "") for k in ("name", "where", "who", "time", "writes")}
               for e in live_claims(B) if e["card"] == c.id]
-    out = {**{k: getattr(c, k) for k in CARD_FIELDS}, "blocked_by": B.blocked(c), "claims": claims, "path": c.path,
-           "body": c.body}
+    out = {**{k: getattr(c, k) for k in CARD_FIELDS}, "blocked_by": B.blocked(c), "claims": claims,
+           "criteria": [{"n": n, "text": it.text, "verdict": it.verdict, "reason": it.reason}
+                        for n, it in enumerate(criteria(c.section(CRITERIA))[1], 1)],
+           "path": c.path, "body": c.body}
     if records:
         out["records"] = [record_json(i, r) for i, r in B.card_records(c)]
     return out
@@ -1673,8 +1823,10 @@ def cmd_done(a):
     date = a.date or today()
     was_next = bool(c.next) and c.open
     note = _text(a.note, "--note")
+    judged = judge_criteria(c, a)
     c.meta.update(status="dropped" if a.drop else "done", done=date, next=False)
-    c.add_note(f"{'Dropped' if a.drop else 'Done'} {date}" + (f": {note}" if note else "."))
+    c.add_note(f"{'Dropped' if a.drop else 'Done'} {date}" + (f" (criteria: {judged})" if judged else "")
+               + (f": {note}" if note else "."))
     c.save(CARD_FIELDS)
     release(B, c.id)
     print(f"{c.id} {c.meta['status']} {date}")
@@ -3082,10 +3234,21 @@ def build(prog=None):
     p.add_argument("--date", metavar="YYYY-MM-DD", help="the created date (default today)")
     p.set_defaults(func=cmd_new)
 
-    p = sub_parser("done", "close a card: status done, the date, a note on how it was verified")
+    p = sub_parser("done", "close a card: status done, the date, a verdict on each criterion, how it was verified",
+                   "Close a card: status done (or dropped), the date, and a line in Notes saying how it was verified. "
+                   "Each acceptance criterion needs a verdict, written into the card as a task box: met (--met), not "
+                   "met (--unmet), or not checked (--unchecked), the last two with why. A card with criteria and no "
+                   "verdict for one of them is not closed (--drop needs none).")
     p.add_argument("id", metavar="ID")
     p.add_argument("--note", metavar="TEXT", help="how it was verified, or what was left (appended to Notes)" + text_help)
-    p.add_argument("--drop", action="store_true", help="dropped (not done): it will not be done")
+    p.add_argument("--drop", action="store_true",
+                   help="dropped (not done): it will not be done, and its criteria need no verdict")
+    p.add_argument("--met", nargs="+", default=[], metavar="N",
+                   help="the acceptance criteria that were met, by number as show prints them (1 2 4), or all")
+    p.add_argument("--unmet", action="append", default=[], metavar="'N: WHY'",
+                   help="a criterion that was not met, and why (repeatable)")
+    p.add_argument("--unchecked", action="append", default=[], metavar="'N: WHY'",
+                   help="a criterion nobody checked, and why (repeatable)")
     p.add_argument("--date", metavar="YYYY-MM-DD", help="default today")
     p.set_defaults(func=cmd_done)
 

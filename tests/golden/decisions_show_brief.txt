@@ -7,7 +7,7 @@ file: <backlog>/T-2.md
 Per the first.
 
 Acceptance criteria:
-- it is built
+1. it is built
 
 related cards:
   T-1       P3  2026-01-03        Another   (relates)

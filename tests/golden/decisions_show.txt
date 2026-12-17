@@ -10,7 +10,7 @@ Per the first.
 
 ## Acceptance criteria
 
-- it is built
+1. it is built
 
 ## Notes
 

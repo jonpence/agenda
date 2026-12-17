@@ -6,8 +6,8 @@ file: <backlog>/T-1.md
 What: read the key on 2026-01-02.
 
 Acceptance criteria:
-- the key is read
-- a bad key is an error
+1. the key is read
+2. a bad key is an error
 
 related cards:
   T-2     b P3  2026-01-03        Use the key | everywhere   (depends on it)
