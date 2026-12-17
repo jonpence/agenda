@@ -84,7 +84,7 @@ Task cards for a repository: one Markdown file per card, sorted, picked, linked 
 
 The backlog is a folder: todo.toml (its name, kinds, priorities), one `<ID>.md` per card, and notes/ with the
 annotations (`N-<n>.md`). A card is Markdown with TOML front matter between `+++` lines (id, title, kind, priority,
-status, created, done, next, size, needs, depends, relates, files; and name and decisions, optional) and the sections
+status, created, done, next, size, needs, depends, relates, files; and name, found and decisions, optional) and the sections
 Description, Acceptance criteria and Notes, so it reads in a text editor and diffs in git. No database. Priority 1 is
 the most urgent. decisions names decision records (todo.toml [decisions] says where they are), which show prints with
 what each left open.

@@ -105,6 +105,7 @@ size = "M"                 # S, M, L, S-M, ...: how much work
 needs = "routine"          # routine | design: what it asks of whoever does it (below); unset says nothing
 depends = ["T-1"]          # must be done first: `pick` leaves the card out while any is open
 relates = ["T-5"]          # related; `show` lists links both ways
+found = ["T-2"]            # optional: the card whose work turned this one up (below); written only when not empty
 decisions = ["0039"]       # optional: the decision records it rests on (3.1); written only when not empty
 files = ["common/x.txt"]   # relevant files
 +++
@@ -115,7 +116,9 @@ What, why, where to start.
 
 ## Acceptance criteria
 
-When it is done.
+- [x] a criterion met
+- [ ] one not met
+  - not met: why (`done` writes these; until then a criterion is a plain list item)
 
 ## Notes
 
@@ -140,6 +143,25 @@ file is still named by the id, and a card is not looked up by its name. Give it 
 `--from-file` card), and set, change or clear it with `edit ID --set name=known-ways` (`--set name=` clears it).
 `new` refuses a name of the wrong form or one an open card has; `check` reports both, whatever wrote the card. A
 closed card's name may be given again.
+
+`found` names the card whose work turned this one up: a fault seen while doing T-2, a follow-up it left. `show`
+prints it as `found while working on: T-2`, and on T-2 the other way, `found during it`; `list --found T-2` lists
+what T-2's work found, which is what to read when its work is reviewed. `new` fills it in when the card worked on
+here is plain, and says so: the one card active in this checkout (its file says so, or a claim made here, 5.4),
+else the card the branch is named for (`claude/t-142-next-load`: T-142). `--found ID` gives it, `--found none`
+leaves it out; in a `--from-file` card, `found` takes keys or ids, and `found = []` in `[defaults]` leaves every card
+out of the guess. `edit`, `check` and `move` treat it as `relates`.
+
+**Acceptance criteria and their verdicts.** The criteria are the list items at the top level of the section (`-`,
+`*`, `+` or `1.`), each with the lines under it; a section with text and no list item is one criterion, and `new`'s
+placeholder `(to write: ...)` is none. `show` numbers them (`1. ...`), the markdown format leaves them as written.
+`done` closes a card with criteria only when each has a verdict: `--met 1 2 4` (or `--met all`), `--unmet "3: why"`,
+`--unchecked "3: why"`; a refusal lists them, numbered, with the command to give. The verdicts are written into the
+card as task boxes: `- [x]` for one met, `- [ ]` with a sub-item `  - not met: why` or `  - not checked: why`
+under it; the text of a criterion is never changed. A box written by hand counts as a verdict, and closing a card
+again replaces the old ones. The line `done` adds to Notes counts them: `Done 2026-12-17 (criteria: 3 met, 1 not
+checked): ...`. `--drop` needs none; a card with no criteria closes as it always did. In JSON a card has `criteria`:
+each `n`, `text`, `verdict` (`met`, `not met`, `not checked` or `null`) and `reason`.
 
 ### 3.1 Decision records
 
@@ -175,6 +197,12 @@ it as `relates` is changed: `edit ID --add decisions=0039`, `--remove decisions=
 The field is written only when it is not empty, so cards from before it are unchanged on disk; `--format json` has
 it as `decisions` (`[]` when unset).
 
+A record named only in a card's text is out of sight of `show` and `decisions`, so `check` fails on an open card
+whose title or text (Notes included: they say what it rests on) names a record id its `decisions` field does not,
+and gives the `edit ... --add decisions=...` that puts it right. A number inside a date is not read as a record,
+nor is the line `move` writes naming the records of the backlog a card came from; a closed card is history and is
+left alone.
+
 ## 4. Annotations
 
 `notes/N-<n>.md`: front matter `id`, `title`, `created`, `author`, `cards` (the ids it is about, possibly none),
@@ -192,10 +220,10 @@ is replaced (`agenda edit N-4 --no-pin`). Annotations are never deleted: they ar
 | `pick [--kind K...] [-n N] [--brief] [--blocked] [--any-kind] [--active] [--routine] [--claim [--who NAME]]` | The most urgent open card (priority 1 first), oldest first among equals, leaving out cards blocked by an open dependency and kinds with `agent = false`; printed in full with what follows it. `-n` lists the top N instead. Cards someone is working on are left out too, and named in a last line (`--active` includes them). `--claim [--who NAME]` takes the card picked (5.4). |
 | `next [--show] [--brief]` | Start a session: the last handoff, then the cards marked next, most urgent first (the card itself when there is one; with none marked, the card `pick` would give), then the pinned annotations and those naming the cards. With more than five marked, it says so: the mark means "start here", so keep it on a few and unmark the rest (`edit ID... --no-next`; `pick` still finds them by priority). |
 | `show ID... [--brief]` | A card (or an annotation) in full, its related cards (depends, depended on, relates; both ways), the decision records it names (each with its title, path and what it left open; 3.1) and the annotations naming it; a handoff naming it is one line, its id, date and title, since it names every card of its session and would repeat under each (`show N-<n>` prints it). `--brief`: fields, the first paragraph, the criteria. |
-| `list [--all \| --status S] [--kind K...] [--max-priority N] [--next] [--file GLOB...] [--relates ID] [--decision ID] [--grep REGEX] [--sort priority\|date\|id]` | One line per card: id (and name, 3), marks (`*` next, `~` active, `b` blocked, `x` done, `-` dropped, `>` moved), priority, created, size, title. Default: the cards not closed (open and active) by priority, then oldest. |
-| `new KIND TITLE [--name NAME] [--priority N] [--size S] [--needs routine\|design] [--description TEXT] [--accept TEXT]... [--depends ID...] [--relates ID...] [--decisions ID,...] [--files PATH...] [--note TEXT] [--next] [--date D] [--dry-run]` | A card with the next free id of the kind. |
+| `list [--all \| --status S] [--kind K...] [--max-priority N] [--next] [--file GLOB...] [--relates ID] [--found ID] [--decision ID] [--grep REGEX] [--sort priority\|date\|id]` | One line per card: id (and name, 3), marks (`*` next, `~` active, `b` blocked, `x` done, `-` dropped, `>` moved), priority, created, size, title. Default: the cards not closed (open and active) by priority, then oldest. |
+| `new KIND TITLE [--name NAME] [--priority N] [--size S] [--needs routine\|design] [--description TEXT] [--accept TEXT]... [--depends ID...] [--relates ID...] [--found ID...\|none] [--decisions ID,...] [--files PATH...] [--note TEXT] [--next] [--date D] [--dry-run]` | A card with the next free id of the kind in the repository (5.6), and the card whose work found it (3). |
 | `new --from-file FILE [--dry-run]` | Many cards from a TOML file, linked by keys local to the file (5.1); `-` reads stdin. Checks the whole file first and writes nothing on any problem; prints each key with its new id. |
-| `done ID [--note TEXT] [--drop] [--date D]` | Status done (or dropped), the date, the marker cleared, a line in Notes; says which cards that unblocked, and, when it closed the last card marked next, says which card `next` starts from now. Ends every claim on the card (5.4). |
+| `done ID [--met N...\|all] [--unmet "N: WHY"]... [--unchecked "N: WHY"]... [--note TEXT] [--drop] [--date D]` | A verdict on each acceptance criterion, written into the card (3; refused while one has none, unless dropped); status done (or dropped), the date, the marker cleared, a line in Notes; says which cards that unblocked, and, when it closed the last card marked next, says which card `next` starts from now. Ends every claim on the card (5.4). |
 | `edit ID... [--title T] [--priority N] [--status S] [--next \| --no-next] [--pin \| --no-pin] [--set KEY=VALUE]... [--add KEY=VALUE]... [--remove KEY=VALUE]... [--section NAME TEXT] [--append-note TEXT] [--editor]` | Change a card or an annotation. Several IDs get the same change (`edit H-3 H-7 --no-next`), checked for every ID before anything is written; each card changed prints one line. `--set` takes a TOML literal (else text); `--add`/`--remove` edit list fields; `--note` is another name for `--append-note`; TEXT may be `-` or a file (below; stdin is read once, for every ID); `--title` and `--editor` take one ID. `--status active` takes a card and `--status open` gives it back (5.4). |
 | `annotate [ID...] --title T [--note TEXT] [--author WHO] [--pin] [--date D]` | Write an annotation over these cards (4). |
 | `handoff --note TEXT [ID...] [--next ID...] [--author WHO] [--title T] [--date D] [--force]` / `handoff --template` / `handoff --last` | End a session: a pinned handoff the next `agenda next` prints first (1); unpins the previous one; `--next` sets the markers. |
@@ -203,7 +231,8 @@ is replaced (`agenda edit N-4 --no-pin`). Annotations are never deleted: they ar
 | `brief ID [--writes PATH...] [--read REF...] [--as NAME] [--who NAME] [--no-record]` / `brief ID --finish [NAME...]` | The card as the prompt for an agent you start: its write set, what to read, the card, the agent brief (5.3). With `--writes` it records a claim and the card becomes active; it warns when write sets overlap, and `--finish` ends claims (5.4). |
 | `notes [ID] [--full]` | The annotations, pinned first, or those naming a card. |
 | `decisions [--open]` | Every decision record: id, how many open cards name it, title, path, what it left open; `--open` only what is still open, less the lines since settled (5.5). |
-| `check` | Every card and annotation well formed: front matter parses, the id matches the file, kind and priority are known, dates are `YYYY-MM-DD`, closed cards have a done date, links name real cards, a name has its form and no two open cards share one (3), `decisions` names records that are there in a backlog with a `[decisions]` table whose folder exists and has no id twice (3.1); a record no card names is fine. Exit 1 on a problem. |
+| `stale [--all] [--min-lines N]` | Open cards whose files changed since the card was last edited (5.7). |
+| `check` | Every card and annotation well formed: front matter parses, the id matches the file, kind and priority are known, dates are `YYYY-MM-DD`, closed cards have a done date, links name real cards, a name has its form and no two open cards share one (3), `decisions` names records that are there in a backlog with a `[decisions]` table whose folder exists and has no id twice, and an open card's text names no record its `decisions` does not (3.1); a record no card names is fine. Exit 1 on a problem. |
 | `init [--name N] [--kind K=NAME]... [--user-kind K]...` | Make a backlog, or add kinds to one. |
 | `import FILE [--date D] [--replace] [--dry-run]` | Convert a Markdown backlog (6). |
 
@@ -224,7 +253,7 @@ Bytes that are not UTF-8 are an error (exit 2), and nothing is written. From Win
 path to a pipe: the pipe encodes with `$OutputEncoding`, and where that is ASCII (5.1's own default) every
 non-ASCII character is already a `?` when it arrives.
 
-**Reading it: `--color` and `--format`** (on `pick`, `next`, `show`, `list`, `notes` and `decisions`):
+**Reading it: `--color` and `--format`** (on `pick`, `next`, `show`, `list`, `notes`, `decisions` and `stale`):
 - `--color auto|always|never`. `auto`, the default, colours only when the output is a terminal and `NO_COLOR` is not
   set, so an agent's captured output and a pipe get plain text. Ids bold; priority 1 red, 2 yellow, 4 and 5 dim; the
   next mark `*` cyan, blocked `b` magenta, done and dropped cards dim, done green; sizes and labels dim. In titles and
@@ -238,7 +267,7 @@ non-ASCII character is already a `?` when it arrives.
 - `--format table|wide|markdown|json`. `table` is the default above. `wide` never clips a title. `markdown` prints
   lists as a table and cards and annotations as sections (their own headings nested under them), to paste into a
   document or an issue. `json` is for scripts: a card's front-matter fields as in its file (defaults filled), its
-  `body`, `path`, `blocked_by` and `claims` (the live ones, 5.4), and in `show`, `pick` and `next` its `records` (each
+  `body`, `path`, `blocked_by`, `claims` (the live ones, 5.4) and `criteria` (3), and in `show`, `pick` and `next` its `records` (each
   `id`, `found`, `title`, `path`, `unsettled` (`null` when the record has no such section, `""` when it is empty) and `open` (that text less the lines since settled); 3.1); an annotation's fields, `body` and `path`; `next` gives `{"handoff", "next",
   "annotations"}`, `pick` a list of the cards it would pick (`-n`). Neither markdown nor json is ever coloured.
 - Machine defaults without typing them (environment variables): `AGENDA_COLOR` and `AGENDA_FORMAT` (an option given wins).
@@ -407,6 +436,48 @@ settled (3.1), prints only those lines, and says how many it left out of each (`
 An empty section, a missing one and a record whose every line was settled are left out. It takes
 `--format markdown|json` like the other reading commands; in JSON a record carries both `unsettled`, what it says,
 and `open`, what is left of that.
+
+### 5.6 Ids: one number, once, in a repository
+
+A card's id is the next number of its kind, and on its own a checkout knows only its own files: two worktrees of a
+repository, or a branch not merged yet, would each give out the same number, and the second card met the first only
+at the merge. So every id agenda gives (`new`, `new --from-file`, `annotate`, `handoff`, `move`) is recorded on this
+machine, under a lock, per repository as claims are (5.4): `AGENDA_HOME/ids.json` holds the highest number given of
+each kind (and of annotations), and the next is above that and above this checkout's own cards. When the number
+skips past what this checkout has, `new` says so: `(T-185 to T-186 given already in another worktree or on a
+branch)`.
+
+The first time a repository is met (the day this version is installed, or a new clone), its record is begun from
+the backlog folder of every worktree on disk and of every local and remote-tracking branch, which takes a few
+seconds once. If that finds one id that is already two cards (its file added by two commits, or not committed in a
+worktree under another title), it says so on stderr, once: those came before this and must be renamed by hand. A
+card renamed on a branch is one card.
+
+`--dry-run` gives the ids a real run would and records nothing (so until a real run, each dry run reads the
+worktrees and branches again). `move` keeps a card's id in the target only when neither the target's files nor
+any worktree or branch of its repository has it. A number given and never committed (a session that died) is a gap,
+and is not given again. What this does not cover: another machine, until its branch is fetched; and an older agenda
+still running, which counts from its checkout alone.
+
+### 5.7 Stale cards
+
+A card describes code as it was when written, and a fresh session believes it. `stale` lists the open cards whose
+files changed since the card was last edited (its last commit), the ones with a file deleted or moved first, then
+by lines changed:
+
+```bash
+agenda stale                  # files deleted or moved, or 50 lines or more changed (--min-lines N)
+agenda stale --all            # every open card that names files git has, stale or not
+```
+
+A card's files are its `files` field, the paths in backticks in its text, and a backticked name that is the name or
+the stem of exactly one file git tracks (`Program.cs`, `ScaleTests`), now or when the card was last edited (so a
+type since renamed is still found). A folder that is still there is not counted line by line (a folder is not a
+claim about lines); a named file that was never there is one the card is to make, not a change. Changes are counted
+from the card's last commit to the working tree; commits, to `HEAD`. Editing the card (a note saying it was read
+again and is still right) starts the count again. `show` and `pick` print the same as a line on a stale card. It is
+advisory and never part of `check`: whether a change matters is a judgement. JSON: each card's `id`, `base`,
+`date`, `paths`, `gone` (`{path: "deleted" | "moved to ..."}`), `lines`, `files`, `commits` and `stale`.
 
 ## 6. Importing a Markdown backlog
 
