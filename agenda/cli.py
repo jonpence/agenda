@@ -74,6 +74,7 @@ Task cards for a repository: one Markdown file per card, sorted, picked, linked 
     {n} brief ID --writes P  a card as an agent's prompt: write set, what to read, the agent brief (overlaps warned)
     {n} notes [ID]           the annotations, pinned first
     {n} decisions [--open]   the decision records cards name: how many open cards name each, what each left open
+    {n} stale                open cards whose files changed since the card was last edited
     {n} check                every card well formed, ids unique, links resolve (exit 1 if not)
     {n} init                 make a backlog: a folder with todo.toml
     {n} import FILE          convert a Markdown backlog (`### ID Title` cards) into cards
@@ -548,7 +549,7 @@ class Backlog:
         self._records = None   # read when asked for: records()
         self.key = ""          # the key naming it, when a command needs one (move: backlog_key)
         self.cards, self.notes, self.problems = {}, {}, []
-        self._checkout = self._claims = None      # found when asked for: checkout_of(), live_claims()
+        self._checkout = self._claims = self._git_of = None   # found when asked for: checkout_of(), live_claims(), git_of()
         for p in sorted(glob.glob(os.path.join(self.root, "*.md"))):
             if not ID_RE.match(os.path.splitext(os.path.basename(p))[0]):
                 continue          # a README.md or the like beside the cards
@@ -989,7 +990,7 @@ def show_note(n, out):
         out.append(P.body(n.body))
 
 
-def show_card(B, c, brief=False, skip_notes=()):
+def show_card(B, c, brief=False, skip_notes=(), git=None):
     name = f" {P(str(c.name), 'cyan')}" if c.name else ""
     out = [f"{P(c.id, 'bold')}{name}  {P.inline(c.title, 'bold')}", fields_line(B, c)]
     blocked = B.blocked(c)
@@ -1009,6 +1010,9 @@ def show_card(B, c, brief=False, skip_notes=()):
             out.append(_label(f"claimed: {claim_desc(B, e)}"
                               + (f"; writes: {', '.join(e['writes'])}" if e.get("writes") else "")))
     out.append(_label(f"file: {c.path}"))
+    stale = stale_line(git, c) if c.open else None
+    if stale:
+        out.append(P(stale, "yellow"))
     out.append("")
     if brief:
         desc = (c.section("Description") or c.body).split("\n\n")[0].split("\n")
@@ -1314,7 +1318,7 @@ def cmd_pick(a):
         for c in cs[:a.n]:
             print(one_line(B, c, w))
     else:
-        print(show_card(B, cs[0], brief=a.brief))
+        print(show_card(B, cs[0], brief=a.brief, git=GitView(B)))
         if len(cs) > 1:
             print("\n" + P("then:", "bold"))
             w = id_width(cs[1:5])
@@ -1515,7 +1519,7 @@ def cmd_show(a):
             for c in named:
                 print("  " + one_line(B, c, w))
         else:
-            print(show_card(B, it, brief=a.brief))
+            print(show_card(B, it, brief=a.brief, git=GitView(B)))
         if len(a.ids) > 1:
             print("\n" + P.sep("=" * 60) + "\n")
 
@@ -1553,7 +1557,7 @@ def worked_on_here(B):
         e["card"] == c.id and _same(e.get("where") or "", where) for e in live_claims(B)))]
     if len(active) == 1:
         return active[0].id, "the card active here"
-    branch = _git(B.root, "symbolic-ref", "--short", "HEAD")      # none when HEAD is detached
+    branch = _git(B.root, "symbolic-ref", "--short", "HEAD") if git_of(B)[0] else None   # none: HEAD detached
     kinds = {k.casefold(): k for k in B.kinds}
     for m in _BRANCH_ID.finditer(branch or ""):
         ident = f"{kinds.get(m.group(1).casefold(), '?')}-{int(m.group(2))}"
@@ -2366,13 +2370,22 @@ def _git(folder, *args):
     return r.stdout.strip() if r.returncode == 0 and r.stdout.strip() else None
 
 
+def git_of(B):
+    """(top, common) of backlog B, asked of git once: this checkout's top folder as git gives it, and the
+    repository's common git folder (as given, relative to the backlog); (None, None) outside git."""
+    if getattr(B, "_git_of", None) is None:
+        out = _git(B.root, "rev-parse", "--show-toplevel", "--git-common-dir")
+        lines = out.splitlines() if out else []
+        B._git_of = (lines[0], lines[1]) if len(lines) == 2 else (None, None)
+    return B._git_of
+
+
 def checkout_of(B):
     """(repo, where) for backlog B, found once: `repo` names the backlog on this machine whichever worktree it is
     read from (the repository's common git folder and the backlog's path in the checkout; outside git, the backlog's
     folder), `where` is this checkout's top folder (outside git, the folder above the backlog)."""
     if B._checkout is None:
-        top = _git(B.root, "rev-parse", "--show-toplevel")
-        common = _git(B.root, "rev-parse", "--git-common-dir") if top else None
+        top, common = git_of(B)
         if top and common:
             top = os.path.realpath(top)
             common = os.path.normcase(os.path.realpath(os.path.join(B.root, common))).replace("\\", "/")
@@ -2617,7 +2630,7 @@ def seen_elsewhere(B):
     number): {(id, title): [where]}}, from the backlog folder of every other worktree on disk (a file not committed
     there says so: NOT_COMMITTED) and of every local and remote-tracking branch; this checkout's top folder; and the
     backlog folder's path from it ("todo/"). ({}, None, "") outside git."""
-    top = _git(B.root, "rev-parse", "--show-toplevel")
+    top = git_of(B)[0]
     if not top:
         return {}, None, ""
     rel = os.path.relpath(os.path.realpath(B.root), os.path.realpath(top)).replace("\\", "/")
@@ -2782,6 +2795,183 @@ def warn_clashes(book):
     for c in book.clashes:
         print(f"warning: {c}. Ids are given on this machine so that this does not happen again; this one came before "
               "that, so rename one of them by hand.", file=sys.stderr)
+
+
+# --- stale: open cards whose files changed since the card was last edited --------------------------------------------
+# A card describes code as it was when written; a fresh session believes it. The files a card names are its `files`,
+# the paths in backticks in its text, and a backticked name that is the name or the stem of exactly one file git
+# tracks (`Program.cs`, `ScaleTests`). What changed is counted from the last commit that changed the card's file to
+# the working tree: files deleted or moved, lines changed, commits. Advisory: never part of `check`.
+
+STALE_LINES = 50                 # this many lines changed (added and deleted) and a card is called stale
+_NAME_REF = re.compile(r"`([A-Za-z_][\w.-]*)`")
+
+
+class GitView:
+    """What git says of backlog B's repository, read once for many cards: its top folder, the files it tracks, and
+    the last commit that changed each card's file. `top` is None outside git."""
+
+    def __init__(self, B):
+        self.B, self.top = B, git_of(B)[0]
+        self.prefix, self._tracked, self._bases, self._then = "", None, None, {}
+        if self.top:
+            rel = os.path.relpath(os.path.realpath(B.root), os.path.realpath(self.top)).replace("\\", "/")
+            self.prefix = "" if rel == "." else rel + "/"
+
+    def _index(self, listing):
+        paths = [p for p in listing.splitlines() if not (self.prefix and p.startswith(self.prefix))]
+        names, stems = {}, {}
+        for p in paths:
+            base = p.rsplit("/", 1)[-1]
+            names.setdefault(base, []).append(p)
+            stems.setdefault(base.split(".", 1)[0], []).append(p)
+        return set(paths), names, stems
+
+    def tracked(self, commit=None):
+        """(the tracked paths, {name: [paths]}, {stem: [paths]}), the backlog's own files left out: now, or in a
+        commit."""
+        if commit:
+            if commit not in self._then:
+                self._then[commit] = self._index(_git(self.top, "ls-tree", "-r", "--name-only", "--full-tree",
+                                                      commit) or "")
+            return self._then[commit]
+        if self._tracked is None:
+            self._tracked = self._index(_git(self.top, "ls-files") or "")
+        return self._tracked
+
+    def base(self, c):
+        """(commit, date) of the last commit that changed card c's file, or None when it was never committed."""
+        if self._bases is None:
+            self._bases = {}
+            log = _git(self.top, "log", "--format=\x01%H %cs", "--name-only", "--", self.prefix or ".") or ""
+            commit = None
+            for ln in log.splitlines():
+                if ln.startswith("\x01"):
+                    commit = tuple(ln[1:].split(" ", 1))
+                elif ln.strip() and commit:
+                    self._bases.setdefault(ln.strip(), commit)
+        return self._bases.get(self.prefix + os.path.basename(c.path))
+
+    def card_paths(self, c, base=None):
+        """The paths (from the top, / separators) of what card c names, in order: files and folders, those that
+        exist and those that do not (a file it is to make, or one since deleted). A backticked name is looked for
+        now, then in commit `base` (the file since moved or deleted)."""
+        owner = backlog_owner(self.B.root)[1]
+        out = []
+
+        def add(p):
+            if p and p not in out and not any(ch in p for ch in "*?["):
+                out.append(p)
+
+        def from_owner(p):
+            full = os.path.normpath(os.path.join(owner, p))
+            rel = os.path.relpath(full, self.top).replace("\\", "/")
+            return None if rel.startswith("..") else rel.rstrip("/")
+        for f in c.files:
+            add(from_owner(f))
+        text = c.title + "\n" + c.body
+        for m in _PATH_REF.finditer(text):
+            add(from_owner(m.group(1)))
+        for m in _NAME_REF.finditer(text):
+            name = m.group(1)
+            if "/" in name or ID_RE.match(name):
+                continue
+            if "." not in name and not (name[:1].isupper() and len(name) >= 4):
+                continue
+            for when in (None, base):
+                _, names, stems = self.tracked(when)
+                hits = names.get(name) if "." in name else stems.get(name)
+                if hits:
+                    if len(hits) == 1:
+                        add(hits[0])
+                    break
+        return [p for p in out if not (self.prefix and p.startswith(self.prefix))]
+
+    def report(self, c, min_lines=STALE_LINES):
+        """What changed in card c's files since it was last edited: {"base", "date", "paths", "gone": {path: what
+        became of it}, "lines", "files", "commits", "stale"}; None when the card was never committed or names
+        nothing."""
+        if not self.top:
+            return None
+        base = self.base(c)
+        paths = self.card_paths(c, base[0] if base else None)
+        if not base or not paths:
+            return None
+        tracked = self.tracked()[0]
+        folders_now = {p for p in paths if p not in tracked and any(t.startswith(p + "/") for t in tracked)}
+        spec = [p for p in paths if p not in folders_now]
+        gone, lines, files = {}, 0, 0
+        if spec:
+            diff = _git(self.top, "diff", "-M", "--raw", "--numstat", base[0], "--", *spec) or ""
+            for ln in diff.splitlines():
+                if ln.startswith(":"):
+                    meta, _, path = ln.partition("\t")
+                    if meta.split()[-1].startswith("D"):
+                        named = next((p for p in spec if path == p or path.startswith(p + "/")), path)
+                        gone.setdefault(named, []).append(path)
+                else:
+                    added, deleted, *_ = ln.split("\t") + ["", ""]
+                    if added.isdigit() and deleted.isdigit():
+                        lines += int(added) + int(deleted)
+                        files += 1
+        if gone:
+            renames = _git(self.top, "diff", "-M", "--name-status", "--diff-filter=R", base[0]) or ""
+            moved = {}
+            for ln in renames.splitlines():
+                bits = ln.split("\t")
+                if len(bits) == 3:
+                    moved[bits[1]] = bits[2]
+            for named, olds in list(gone.items()):
+                if named in moved:
+                    gone[named] = f"moved to {moved[named]}"
+                elif len(olds) == 1 and olds[0] == named:
+                    gone[named] = "deleted"
+                else:
+                    gone[named] = f"deleted, with the {len(olds)} file(s) in it"
+        commits = int(_git(self.top, "rev-list", "--count", f"{base[0]}..HEAD", "--", *spec) or 0) if spec else 0
+        return {"base": base[0], "date": base[1], "paths": paths, "gone": gone, "lines": lines, "files": files,
+                "commits": commits, "stale": bool(gone) or lines >= min_lines}
+
+
+def stale_words(r):
+    """A report in words: `src/a.cs deleted; 240 lines in 3 files, 7 commits`."""
+    bits = [f"{p} {what}" for p, what in r["gone"].items()]
+    if r["lines"]:
+        bits.append(f"{r['lines']} lines in {r['files']} file(s)")
+    if r["commits"]:
+        bits.append(f"{r['commits']} commit(s)")
+    return "; ".join(bits) or "nothing"
+
+
+def stale_line(G, c):
+    """The line `show` and `pick` print for a stale card, or None."""
+    r = G.report(c) if G is not None else None
+    if not r or not r["stale"]:
+        return None
+    return (f"stale? since it was last edited ({r['date']}, {r['base'][:7]}): {stale_words(r)} "
+            f"(`{HOST.name} stale`)")
+
+
+def cmd_stale(a):
+    B = _load(a)
+    G = GitView(B)
+    if not G.top:
+        raise TodoError(f"{B.root} is not in a git repository: stale counts changes since a card's last commit")
+    cs = sorted((c for c in B.cards.values() if c.open), key=B.sort_key)
+    reports = [(c, G.report(c, a.min_lines)) for c in cs]
+    shown = [(c, r) for c, r in reports if r and (a.all or r["stale"])]
+    shown.sort(key=lambda cr: (not cr[1]["gone"], -cr[1]["lines"]))
+    if FMT == "json":
+        return print_json([{"id": c.id, **r} for c, r in shown])
+    w = id_width([c for c, _ in shown])
+    for c, r in shown:
+        print(one_line(B, c, w))
+        print(P(f"{'':{w}}   since {r['date']} ({r['base'][:7]}): ", "dim") + stale_words(r))
+    named = sum(r is not None for _, r in reports)
+    print(P(f"\n{len(shown)} of {len(cs)} open card(s) "
+            + ("shown" if a.all else f"changed under them (deleted or moved files, or {a.min_lines} lines or more)")
+            + f"; {named} name files git has, {len(cs) - named} name none or are not committed"
+            + ("" if a.all else "; --all shows every one"), "dim"))
 
 
 # --- todo brief -----------------------------------------------------------------------------------------------------
@@ -3136,7 +3326,7 @@ def build(prog=None):
                                                                        WIDTH),
                            epilog=epilog, formatter_class=HelpFormatter)
         p.add_argument("--dir", metavar="PATH", help="the backlog folder (default: found as below)")
-        if name in ("pick", "next", "show", "list", "notes", "decisions"):
+        if name in ("pick", "next", "show", "list", "notes", "decisions", "stale"):
             p.add_argument("--color", choices=COLORS, default=None,
                            help="colour: auto (the default: only on a terminal, unless NO_COLOR is set), always, "
                                 f"never; ${color_env} sets the default")
@@ -3370,6 +3560,17 @@ def build(prog=None):
     p.add_argument("--open", action="store_true",
                    help="only what is still open: the records with a line not since settled, and those lines")
     p.set_defaults(func=cmd_decisions)
+
+    p = sub_parser("stale", "open cards whose files changed since the card was last edited",
+                   "Open cards whose files changed since the card was last edited (its last commit): a file deleted "
+                   f"or moved, or --min-lines lines changed (default {STALE_LINES}). A card's files are its files "
+                   "field, the paths in backticks in its text, and a backticked name that is the name or the stem "
+                   "of exactly one file git tracks (`Program.cs`, `ScaleTests`). Deleted and moved first, then by "
+                   "lines changed. show and pick print the same as a line on a stale card.")
+    p.add_argument("--all", action="store_true", help="every open card that names files git has, stale or not")
+    p.add_argument("--min-lines", type=int, default=STALE_LINES, metavar="N",
+                   help=f"lines changed (added and deleted) that make a card stale (default {STALE_LINES})")
+    p.set_defaults(func=cmd_stale)
 
     p = sub_parser("check", "every card and annotation well formed, ids unique, links resolve (exit 1 if not)")
     p.set_defaults(func=cmd_check)
