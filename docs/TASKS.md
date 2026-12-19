@@ -241,7 +241,7 @@ is replaced (`agenda edit N-4 --no-pin`). Annotations are never deleted: they ar
 Every command takes `--dir PATH`. Exit codes: 0 done; 1 `check` found problems or a mail wait timed out; 2 a usage error, or no backlog.
 
 **Writing it: TEXT, `-` or a file.** Wherever an option takes TEXT (`new --description` and `--note`, `done --note`,
-`edit --section NAME TEXT` and `--append-note`, `annotate --note`, `handoff --note`, `mail send --body` and `mail reply --body`), three things work:
+`edit --section NAME TEXT` and `--append-note`, `annotate --note`, `handoff --note`), three things work:
 - the text itself;
 - `-`: the text is read from stdin (`agenda edit T-3 --section Plan - < plan.md`, or a pipe). Its bytes are decoded as
   UTF-8 whatever the console's code page, byte-order marks at its start are dropped (Windows PowerShell 5.1 puts
@@ -513,23 +513,34 @@ agenda mail wait REQUEST_ID
 
 # Lead, from another worktree. This wait can start before or after the send.
 agenda mail inbox main --wait
-agenda mail reply REQUEST_ID --body review.md
+agenda mail reply REQUEST_ID --body-file review.md
 
 # Builder. A new round gets a fresh request ID in the same thread.
 agenda mail send T-7 --to main --thread ROOT_ID --base main --head HEAD --body "Please recheck."
 agenda mail wait NEW_REQUEST_ID
 ```
 
+For both send and reply, choose exactly one message source. `--body TEXT` always sends literal text,
+even if it names a file. `--body -` reads stdin. `--body-file PATH` reads a UTF-8 file relative to the current
+directory or by absolute path. A missing file, invalid UTF-8 or blank message leaves the request unanswered.
+
 Use the printed IDs in place of `REQUEST_ID`, `ROOT_ID` and `NEW_REQUEST_ID`. A reply is the final
 answer. Do not send a progress report as a reply. Reading leaves the request pending. An answer removes
 only that request from the inbox and remains retrievable. Two readers can see the same pending request,
 so agree who handles an inbox. If two replies race, one succeeds and the other reports an error.
+Anyone with access can answer, including the sender. If someone answered the wrong request, ask again
+in the same thread. The earlier answer remains on record.
+
+If a request needs a human decision, keep it pending and listen for others with
+`agenda mail inbox main --wait --skip REQUEST_ID`. Repeat `--skip` for each parked request. The exclusion
+ends when the command exits. To look for mail sent to a misspelled inbox, run `agenda mail inbox`
+without a name. Names are case sensitive and there is no directory of active listeners.
 
 | Command | Result |
 |---|---|
-| `mail send CARD --to INBOX --body TEXT [--who NAME] [--base REF --head REF] [--thread ROOT_ID]` | One request. Starting a thread requires the local card. Further requests must name the same card and the thread's first ID. |
-| `mail inbox INBOX [--card CARD] [--wait [SECONDS]]` | All matching unanswered requests, oldest first. Without `--wait` an empty list is a successful result. |
-| `mail reply REQUEST_ID --body TEXT [--who NAME]` | One answer carrying the exact request's card, thread and revisions. A reply cannot itself be answered. |
+| `mail send CARD --to INBOX (--body TEXT \| --body-file PATH) [--who NAME] [--base REF --head REF] [--thread ROOT_ID]` | One request. Starting a thread requires the local card. Further requests must name the same card and the thread's first ID. |
+| `mail inbox [INBOX] [--card CARD] [--skip ID]... [--wait [--timeout SECONDS]]` | Unanswered requests grouped by inbox, oldest first within each. Without `--wait` an empty list is a successful result. |
+| `mail reply REQUEST_ID (--body TEXT \| --body-file PATH) [--who NAME]` | One answer carrying the exact request's card, thread and revisions. A reply cannot itself be answered. |
 | `mail wait REQUEST_ID [--timeout SECONDS]` | The answer to just this request. Returns immediately if already answered. |
 | `mail threads CARD` | All rounds grouped by thread, with request IDs, first lines, revisions, and answer IDs where present. If interrupted while sending, check here before retrying. |
 | `mail thread MESSAGE_ID` | Full correspondence for the thread containing this request or answer. Each answer follows its question. |
@@ -548,6 +559,14 @@ request or setup error exits 2. Interrupting a wait consumes nothing.
 The local files stay outside the working tree. They have no automatic expiry and do not travel with a push.
 Keep any permanent project decisions in the repository. Publishing uses a closed temporary file in the same
 directory, then a rename on Windows or a hard link on POSIX. Use a local filesystem that supports this.
+A file is flushed and synced before publication. Keep backups if the machine losing power must never
+cost a message. A wait retries brief read permission errors before reporting failure.
+
+If a damaged file blocks reading, stop writers and watches and back up the mailbox shown by `mail where`.
+Restore the named file from a known good copy if possible. Otherwise move it aside with any replies or
+later rounds that depend on it. Removing a reply makes its request pending again. Inspect `mail inbox`
+and `mail threads CARD` before restarting waits. Do not delete the manifest or edit a running mailbox.
+
 No command here claims a card, changes its status or merges code.
 
 ## 6. Importing a Markdown backlog

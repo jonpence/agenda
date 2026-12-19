@@ -94,8 +94,8 @@ what each left open.
 Reading it: pick, next, show, list, notes, decisions, stale and mail subcommands take --color auto|always|never (auto: colour only on a
 terminal, NO_COLOR unset) and --format table|wide|markdown|json; ${color} and ${format} set the defaults.
 
-Writing it: wherever an option takes TEXT (a description, a note, a section, a handoff), `-` reads it from stdin and
-the path of an existing file reads that file; both as UTF-8, whatever the console's code page.
+For card text, notes and handoffs, `-` reads stdin and an existing path reads that file. For mail use --body TEXT,
+--body - for stdin or --body-file PATH. Files and stdin use UTF-8, whatever the console's code page.
 
 Who works on what: `{n} pick --claim` takes the card it picks (status active in its file, and a claim on this machine
 that every worktree of the repository sees), so two agents never pick one card; `{n} done` ends it.
@@ -3366,9 +3366,25 @@ def _mail_commit(B, ref):
 
 def _mail_wait(read, timeout):
     """Read before sleeping, including once at the deadline. No cursor or read receipts."""
+    from .mail import MailError
+
     deadline = None if timeout is None else time.monotonic() + timeout
+    retries = 0
     while True:
-        result = read()
+        try:
+            result = read()
+        except MailError as e:
+            # On Windows even a brief sharing violation can surface as PermissionError.
+            # Retry only reads, never publication, and report persistent failures.
+            if not isinstance(e.__cause__, PermissionError) or retries >= 3:
+                raise
+            remaining = 1 if deadline is None else deadline - time.monotonic()
+            if remaining <= 0:
+                raise
+            time.sleep(min(remaining, 0.1 * 2**retries))
+            retries += 1
+            continue
+        retries = 0
         if result:
             return result
         remaining = 1 if deadline is None else deadline - time.monotonic()
@@ -3377,11 +3393,12 @@ def _mail_wait(read, timeout):
         time.sleep(min(1, remaining))
 
 
-def _mail_inbox(box, address, card):
+def _mail_inbox(box, address, card, skip):
     messages = box.read()
-    answered = {m["reply_to"] for m in messages if m["reply_to"]}
-    return sorted((m for m in messages if m["to"] == address and m["id"] not in answered
-                   and (not card or m["card"] == card)), key=lambda m: (m["time"], m["id"]))
+    handled = skip | {m["reply_to"] for m in messages if m["reply_to"]}
+    return sorted((m for m in messages if m["to"] and (address is None or m["to"] == address)
+                   and m["id"] not in handled and (not card or m["card"] == card)),
+                  key=lambda m: (m["to"], m["time"], m["id"]))
 
 
 def _mail_history(box, a):
@@ -3449,15 +3466,18 @@ def cmd_mail(a):
     B = _load(a)
     box, path, key = _mailbox(B)
     action = a.action
-    waiting = action == "wait" or hasattr(a, "wait")
+    waiting = action == "wait" or (action == "inbox" and a.wait)
     try:
         if action in ("init", "where"):
             ident = box.init() if action == "init" else box.identity()
             result = {"id": ident, "path": path, "key": key}
         elif action in ("send", "reply"):
-            body = _text(a.body, "--body")
+            if a.body_file is not None:
+                body = read_file(a.body_file, "--body-file").strip()
+            else:
+                body = read_stdin().strip() if a.body == "-" else a.body
             if not body.strip():
-                raise TodoError("mail needs a nonempty --body")
+                raise TodoError("mail needs a nonempty message")
             who = _who(a)
             if who:
                 _mail_name(who)
@@ -3473,11 +3493,14 @@ def cmd_mail(a):
                     base, head = _mail_commit(B, a.base), _mail_commit(B, a.head)
                 result = box.send(a.card, _mail_name(a.to), who, body, base, head, a.thread)
         elif action == "inbox":
-            address = _mail_name(a.address)
-            if not waiting:
-                result = _mail_inbox(box, address, a.card)
+            address = _mail_name(a.address) if a.address is not None else None
+            skip = set(a.skip)
+            if waiting:
+                result = _mail_wait(lambda: _mail_inbox(box, address, a.card, skip), a.timeout)
+            elif a.timeout is not None:
+                raise TodoError("mail inbox --timeout requires --wait")
             else:
-                result = _mail_wait(lambda: _mail_inbox(box, address, a.card), a.wait)
+                result = _mail_inbox(box, address, a.card, skip)
         elif action == "wait":
             result = _mail_wait(lambda: box.answer(a.id), a.timeout)
         else:
@@ -3532,12 +3555,16 @@ def _mail_commands(sub_parser):
     reply.add_argument("id", metavar="REQUEST")
     for parser in (send, reply):
         parser.add_argument("--who", help="optional author credit, independent of delivery")
-        parser.add_argument("--body", required=True, metavar="TEXT", help="message, file path or - for stdin")
+        body = parser.add_mutually_exclusive_group(required=True)
+        body.add_argument("--body", metavar="TEXT", help="literal message or - for stdin")
+        body.add_argument("--body-file", metavar="PATH", help="read the message from a UTF-8 file")
     p = command("inbox", "list unanswered requests without consuming them")
-    p.add_argument("address", metavar="INBOX")
+    p.add_argument("address", nargs="?", metavar="INBOX", help="default: all inboxes, grouped by name")
     p.add_argument("--card", help="only requests about this card")
-    p.add_argument("--wait", nargs="?", const=None, default=argparse.SUPPRESS, type=_seconds, metavar="SECONDS",
-                   help="wait for a match, indefinitely if seconds omitted (timeout exits 1)")
+    p.add_argument("--skip", action="append", default=[], metavar="REQUEST",
+                   help="ignore this request for this invocation only (repeatable)")
+    p.add_argument("--wait", action="store_true", help="wait until a matching request arrives")
+    p.add_argument("--timeout", type=_seconds, metavar="SECONDS", help="limit --wait to this many seconds (timeout exits 1)")
     p = command("wait", "wait for the answer to one request, even when already answered")
     p.add_argument("id", metavar="REQUEST")
     p.add_argument("--timeout", type=_seconds, metavar="SECONDS", help="exit 1 after this long (default: wait indefinitely)")

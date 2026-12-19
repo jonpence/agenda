@@ -134,8 +134,8 @@ What, why, where to start.
 | `init`, `import` | Make a backlog, or convert a Markdown one. |
 
 The reading commands (`pick`, `next`, `show`, `list`, `notes`, `decisions`, `stale`) and mail subcommands take
-`--format table|wide|markdown|json` and `--color auto|always|never`. Wherever an option takes text, `-` reads it
-from stdin and the path of an existing file reads that file.
+`--format table|wide|markdown|json` and `--color auto|always|never`. For mail, use `--body` for literal text, `--body -` for stdin
+and `--body-file` for a file. Other text options accept `-` for stdin and read an existing file path automatically.
 
 Exit codes: 0 done; 1 `check` found problems or a mail wait timed out; 2 a usage error, or no backlog.
 
@@ -151,7 +151,7 @@ agenda mail send T-1 --to main --base main --head HEAD --body "Please review the
 agenda mail wait REQUEST_ID
 ```
 
-In the lead's checkout, `agenda mail reply REQUEST_ID --body review.md` gives the final answer.
+In the lead's checkout, `agenda mail reply REQUEST_ID --body-file review.md` gives the final answer.
 An early reply is still there when the builder starts waiting. Recover the IDs with `agenda mail threads T-1`.
 The [manual](docs/TASKS.md#58-correspondence-between-worktrees) covers further rounds and timeouts.
 

@@ -41,6 +41,8 @@ def _publish(path, record):
     try:
         with f:
             json.dump(record, f, ensure_ascii=False, indent=1)
+            f.flush()
+            os.fsync(f.fileno())
         try:
             if os.name == "nt":
                 os.rename(f.name, path)   # On Windows rename refuses to replace an existing file.

@@ -48,7 +48,7 @@ def test_only_init_creates_and_non_git_obeys_host_state_dir(mail, tmp_path, monk
 
     monkeypatch.setattr(cli, "HOST", Local())
     assert "manifest" in mail("where", rc=2)
-    assert "manifest" in mail("inbox", "main", "--wait", "0", rc=2)
+    assert "manifest" in mail("inbox", "main", "--wait", "--timeout", "0", rc=2)
     assert not (tmp_path / "custom").exists()
     address = mail("init")
     assert address == mail("init") == mail("where")
@@ -66,7 +66,7 @@ def test_return_address_is_the_request_and_replies_are_final(mail, monkeypatch, 
     other = mail("send", "T-1", "--to", "main", "--body", "Another question")
     assert other["who"] == "Another builder"
     assert mail("inbox", "other") == []
-    assert mail("inbox", "main", "--card", "T-2", "--wait", "0", rc=1) == []
+    assert mail("inbox", "main", "--card", "T-2", "--wait", "--timeout", "0", rc=1) == []
     assert {m["id"] for m in mail("inbox", "main", "--wait")} == {first["id"], other["id"]}
     monkeypatch.setattr(sys, "stdin", io.StringIO("\ufeffRésumé\r\n\r\n第二行"))
     answer = mail("reply", first["id"], "--who", "reviewer", "--body", "-")
@@ -179,7 +179,7 @@ def test_real_waiters_in_linked_worktrees_use_one_mailbox_and_pin_revisions(mail
         return json.loads(out)
 
     assert receive(start(linked, "where")) == here
-    inbox = start(linked, "inbox", "main", "--wait", "10")
+    inbox = start(linked, "inbox", "main", "--wait", "--timeout", "10")
     sent = mail("send", "T-1", "--to", "main", "--base", "HEAD~", "--head", "HEAD", "--body", "review")
     assert receive(inbox) == [sent]
     assert sent["base"] == git(linked, "rev-parse", "HEAD")
@@ -255,3 +255,57 @@ def test_mail_plain_and_markdown_views(backlog, mail, capsys):
     if os.environ.get("AGENDA_UPDATE_GOLDEN"):
         path.write_text(view, encoding="utf-8", newline="\n")
     assert view == path.read_text(encoding="utf-8")
+
+
+def test_file_input_is_explicit_and_a_bad_path_never_spends_the_answer(mail, tmp_path):
+    mail("init")
+    path = tmp_path / "review.md"
+    path.write_text("file contents", encoding="utf-8")
+    request = mail("send", "T-1", "--to", "main", "--body", str(path))
+    assert request["body"] == str(path)
+    missing = str(tmp_path / "typo.md")
+    assert "--body-file" in mail("reply", request["id"], "--body-file", missing, rc=2)
+    for content in (b"\xff", b"  "):
+        path.write_bytes(content)
+        assert mail("reply", request["id"], "--body-file", str(path), rc=2)
+    assert mail("inbox", "main") == [request]
+    path.write_bytes(b"\xef\xbb\xbfFirst\r\nSecond\r\n")
+    mail("reply", request["id"], "--body-file", str(path))
+    assert mail("wait", request["id"])["body"] == "First\nSecond"
+
+
+def test_skip_is_local_to_one_watch_and_bare_inbox_finds_misaddressed_mail(mail):
+    mail("init")
+    stray = mail("send", "T-1", "--to", "mian", "--body", "typo")
+    first = mail("send", "T-1", "--to", "main", "--body", "parked")
+    second = mail("send", "T-2", "--to", "main", "--body", "also parked")
+    skip = ["--skip", first["id"], "--skip", second["id"]]
+    assert mail("inbox", "--wait", "main", *skip, "--timeout", "0", rc=1) == []
+    new = mail("send", "T-1", "--to", "main", "--body", "ready")
+    assert mail("inbox", "main", "--wait", *skip, "--timeout", "0") == [new]
+    pending = mail("inbox")
+    assert pending[-1] == stray
+    assert {m["id"] for m in pending[:-1]} == {first["id"], second["id"], new["id"]}
+    assert "--wait" in mail("inbox", "main", "--timeout", "2", rc=2)
+
+
+def test_short_read_lock_is_retried_but_a_persistent_error_ends_the_watch(mail, monkeypatch):
+    from agenda import mail as store
+
+    mail("init")
+    request = mail("send", "T-1", "--to", "main", "--body", "ready")
+    read = store._load
+    attempts = 0
+    persistent = False
+
+    def locked(path):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1 or persistent:
+            raise PermissionError("locked")
+        return read(path)
+
+    monkeypatch.setattr(store, "_load", locked)
+    assert mail("inbox", "main", "--wait", "--timeout", "3") == [request]
+    persistent = True
+    assert "locked" in mail("inbox", "main", "--wait", rc=2)
