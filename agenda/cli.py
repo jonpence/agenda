@@ -3393,12 +3393,29 @@ def _mail_wait(read, timeout):
         time.sleep(min(1, remaining))
 
 
-def _mail_inbox(box, address, card, skip):
-    messages = box.read()
-    handled = skip | {m["reply_to"] for m in messages if m["reply_to"]}
-    return sorted((m for m in messages if m["to"] and (address is None or m["to"] == address)
-                   and m["id"] not in handled and (not card or m["card"] == card)),
-                  key=lambda m: (m["to"], m["time"], m["id"]))
+def _mail_inbox(box, a):
+    if not a.wait and a.timeout is not None:
+        raise TodoError("mail inbox --timeout requires --wait")
+    address = _mail_name(a.address) if a.address is not None else None
+    skip = set(a.skip)
+    check_skip = bool(skip)
+
+    def read():
+        nonlocal check_skip
+        messages = box.read()
+        answered = {m["reply_to"] for m in messages if m["reply_to"]}
+        pending = [m for m in messages if m["to"] and (address is None or m["to"] == address)
+                   and m["id"] not in answered and (not a.card or m["card"] == a.card)]
+        # Validate against the first successful read. A parked request may be answered while we wait.
+        if check_skip:
+            missing = skip.difference(m["id"] for m in pending)
+            if missing:
+                ids = ", ".join(repr(ident) for ident in sorted(missing))
+                raise TodoError(f"--skip {ids} did not match pending requests in this inbox and card selection")
+            check_skip = False
+        return sorted((m for m in pending if m["id"] not in skip), key=lambda m: (m["to"], m["time"], m["id"]))
+
+    return _mail_wait(read, a.timeout) if a.wait else read()
 
 
 def _mail_history(box, a):
@@ -3493,14 +3510,7 @@ def cmd_mail(a):
                     base, head = _mail_commit(B, a.base), _mail_commit(B, a.head)
                 result = box.send(a.card, _mail_name(a.to), who, body, base, head, a.thread)
         elif action == "inbox":
-            address = _mail_name(a.address) if a.address is not None else None
-            skip = set(a.skip)
-            if waiting:
-                result = _mail_wait(lambda: _mail_inbox(box, address, a.card, skip), a.timeout)
-            elif a.timeout is not None:
-                raise TodoError("mail inbox --timeout requires --wait")
-            else:
-                result = _mail_inbox(box, address, a.card, skip)
+            result = _mail_inbox(box, a)
         elif action == "wait":
             result = _mail_wait(lambda: box.answer(a.id), a.timeout)
         else:
@@ -3562,7 +3572,7 @@ def _mail_commands(sub_parser):
     p.add_argument("address", nargs="?", metavar="INBOX", help="default: all inboxes, grouped by name")
     p.add_argument("--card", help="only requests about this card")
     p.add_argument("--skip", action="append", default=[], metavar="REQUEST",
-                   help="ignore this request for this invocation only (repeatable)")
+                   help="skip a pending request matching this inbox and card filter (repeatable)")
     p.add_argument("--wait", action="store_true", help="wait until a matching request arrives")
     p.add_argument("--timeout", type=_seconds, metavar="SECONDS", help="limit --wait to this many seconds (timeout exits 1)")
     p = command("wait", "wait for the answer to one request, even when already answered")

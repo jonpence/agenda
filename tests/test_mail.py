@@ -289,6 +289,45 @@ def test_skip_is_local_to_one_watch_and_bare_inbox_finds_misaddressed_mail(mail)
     assert "--wait" in mail("inbox", "main", "--timeout", "2", rc=2)
 
 
+def test_skip_requires_a_pending_request_in_the_selected_inbox(mail):
+    mail("init")
+    parked = mail("send", "T-1", "--to", "main", "--body", "parked")
+    elsewhere = mail("send", "T-1", "--to", "other", "--body", "elsewhere")
+    closed = mail("send", "T-1", "--to", "main", "--body", "answered")
+    answer = mail("reply", closed["id"], "--body", "done")
+    for invalid in ("typo", "0" * 32, elsewhere["id"], closed["id"], answer["id"]):
+        error = mail("inbox", "main", "--skip", invalid, "--wait", "--timeout", "0", rc=2)
+        assert "--skip" in error and invalid in error
+    assert "--skip" in mail("inbox", "main", "--card", "T-2", "--skip", parked["id"], rc=2)
+    assert "mistake" in mail("inbox", "main", "--skip", parked["id"], "--skip", "mistake", rc=2)
+    assert mail("inbox", "main") == [parked]
+
+
+def test_answering_a_parked_request_does_not_interrupt_a_running_watch(mail, monkeypatch):
+    from agenda.mail import Mailbox
+
+    info = mail("init")
+    other = Mailbox(info["path"], info["key"])
+    parked = mail("send", "T-1", "--to", "main", "--body", "parked")
+
+    class Clock:
+        now = 0
+
+        def monotonic(self):
+            return self.now
+
+        def sleep(self, seconds):
+            self.now += seconds
+            if self.now == 1:
+                other.reply(parked["id"], "", "done")
+            elif self.now == 2:
+                other.send("T-1", "main", "", "new")
+
+    monkeypatch.setattr(cli, "time", Clock())
+    received, = mail("inbox", "main", "--skip", parked["id"], "--wait", "--timeout", "3")
+    assert received["body"] == "new"
+
+
 def test_short_read_lock_is_retried_but_a_persistent_error_ends_the_watch(mail, monkeypatch):
     from agenda import mail as store
 

@@ -532,9 +532,11 @@ Anyone with access can answer, including the sender. If someone answered the wro
 in the same thread. The earlier answer remains on record.
 
 If a request needs a human decision, keep it pending and listen for others with
-`agenda mail inbox main --wait --skip REQUEST_ID`. Repeat `--skip` for each parked request. The exclusion
-ends when the command exits. To look for mail sent to a misspelled inbox, run `agenda mail inbox`
-without a name. Names are case sensitive and there is no directory of active listeners.
+`agenda mail inbox main --wait --skip REQUEST_ID`. Repeat `--skip` for each parked request. On the first
+successful read, each ID must name a pending request matching the inbox and any `--card` filter.
+An unknown, answered or unrelated ID exits 2. If someone answers a parked request during the wait,
+the watch continues. The exclusion ends when the command exits. To look for mail sent to a misspelled
+inbox, run `agenda mail inbox` without a name. Names are case sensitive and there is no directory of active listeners.
 
 | Command | Result |
 |---|---|
