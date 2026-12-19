@@ -389,8 +389,8 @@ A card someone is working on says so in two places, each for what it can do:
 | | In the card file | On this machine |
 |---|---|---|
 | What | `status = "active"` and `started` (the date) | a claim: the card, the checkout it was made in, who (optional), when, its write set |
-| Where | the card's front matter, in git | `AGENDA_HOME/claims.json` |
-| Seen by | whoever has that commit: other machines, people, history | every worktree and checkout of the repository on this machine, at once |
+| Where | the card's front matter, in git | `claims.json` in the shared state folder (5.6) |
+| Seen by | whoever has that commit: other machines, people, history | all linked worktrees at once |
 | Not seen by | another worktree, until merged | another machine |
 | Ends | `done` (or `edit --status open`) | the same; `brief --finish`; or 24 hours without a refresh |
 
@@ -441,25 +441,50 @@ and `open`, what is left of that.
 
 ### 5.6 Ids: one number, once, in a repository
 
-A card's id is the next number of its kind, and on its own a checkout knows only its own files: two worktrees of a
-repository, or a branch not merged yet, would each give out the same number, and the second card met the first only
-at the merge. So every id agenda gives (`new`, `new --from-file`, `annotate`, `handoff`, `move`) is recorded on this
-machine, under a lock, per repository as claims are (5.4): `AGENDA_HOME/ids.json` holds the highest number given of
-each kind (and of annotations), and the next is above that and above this checkout's own cards. When the number
-skips past what this checkout has, `new` says so: `(T-185 to T-186 given already in another worktree or on a
-branch)`.
+In Git, each backlog has a folder under the common Git directory's `agenda/state/`,
+keyed by the same digest of its relative path as mail. Linked worktrees see the same
+`ids.json` and `claims.json` even with different homes. Each has its own OS lock.
+Lock files stay on disk. A process exit releases the lock. Outside Git these files
+stay in `AGENDA_HOME`. A failed lookup inside a checkout or an inaccessible shared
+record stops the command. Agenda never switches to a private counter on failure.
 
-The first time a repository is met (the day this version is installed, or a new clone), its record is begun from
-the backlog folder of every worktree on disk and of every local and remote-tracking branch, which takes a few
-seconds once. If that finds one id that is already two cards (its file added by two commits, or not committed in a
-worktree under another title), it says so on stderr, once: those came before this and must be renamed by hand. A
-card renamed on a branch is one card.
+`new`, batches, `annotate`, `handoff` and `move` reserve numbers before publishing.
+Each allocation checks the saved maximum per kind, current files, other worktrees,
+local branches and remote-tracking refs. A batch reserves all its numbers together.
+A failed write may leave a gap. A dry run reserves nothing. A move preserves an ID
+when available in the destination. Separate clones can allocate the same number
+until they exchange commits. After fetching, use `agenda check --branches` to look
+for independent additions with different titles. A title change on one branch
+alone is fine. Review possible conflicts by hand. Ordinary `check` stays local.
 
-`--dry-run` gives the ids a real run would and records nothing (so until a real run, each dry run reads the
-worktrees and branches again). `move` keeps a card's id in the target only when neither the target's files nor
-any worktree or branch of its repository has it. A number given and never committed (a session that died) is a gap,
-and is not given again. What this does not cover: another machine, until its branch is fetched; and an older agenda
-still running, which counts from its checkout alone.
+#### Upgrade a Git backlog
+
+Stop old writers. Run the following from the environment with the old state.
+Repeat `--from-home DIR` for any other state folders, or omit it for one home.
+
+```sh
+agenda state --dry-run --from-home ../other-state
+agenda state --from-home ../other-state
+agenda check --branches
+```
+
+The first write to each record also imports that record from the current home.
+An explicit import can add old records later. Counters only increase. Live claims
+keep their timestamps, work packages and owners. If the same package has conflicting
+claims, resolve which one to keep in copies of the source records before retrying.
+Old files are left intact. Avoid reimporting old claims after work resumes.
+Only run upgraded clients thereafter.
+
+#### Recovery
+
+Restore a backup if possible. A missing initialized counter or invalid JSON stops
+allocation. Inspect `agenda state --repair --dry-run` with writers stopped. Confirm
+the highest reserved ID of each kind, including annotations, for example
+`agenda state --repair --floor T-42 --floor N-9`. Supply any other old homes as
+above. The floor raises a lower scan result. It cannot lower an intact counter.
+Git cannot recover unseen private reservations or gaps from deleted records. Losing
+the entire state directory looks like first use. Restore damaged claims from backup
+before resuming work. The repair option only rebuilds counters.
 
 ### 5.7 Stale cards
 

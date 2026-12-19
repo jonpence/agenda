@@ -130,7 +130,8 @@ What, why, where to start.
 | `move` | Carry cards to another backlog, leaving stubs behind. |
 | `decisions` | List the decision records cards may name, and what each left open. |
 | `stale` | List open cards whose files changed since the card was last edited. |
-| `check` | Validate the backlog: fields, links, names, decision records. For CI. |
+| `state` | Inspect or migrate shared Git counters and claims. Use `--dry-run` to preview. |
+| `check` | Validate the backlog: fields, links, names, decision records. For CI. Add `--branches` for local conflicts. |
 | `init`, `import` | Make a backlog, or convert a Markdown one. |
 
 The reading commands (`pick`, `next`, `show`, `list`, `notes`, `decisions`, `stale`) and mail subcommands take
@@ -244,7 +245,12 @@ docs   -> T-4     Document the orders endpoint  depends T-3
 ### Several agents at once
 
 Claims stop two agents taking one card. A claim marks the card `active` in its file and records it on this
-machine, where every worktree and checkout of the repository sees it at once.
+machine in the common Git directory. Linked worktrees see it immediately, even with different
+settings for `AGENDA_HOME`. Independent clones do not share claims or counters.
+
+**Upgrading an existing backlog?** Stop older writers and run `agenda state --dry-run` from the
+environment that kept the previous counters, then `agenda state`. Include other old folders with
+`--from-home DIR`. See [migration and recovery](docs/TASKS.md#56-ids-one-number-once-in-a-repository).
 
 ```bash
 agenda pick --claim --who "agent a"     # takes the most urgent free card; of two agents picking at once, one gets it
