@@ -226,6 +226,7 @@ is replaced (`agenda edit N-4 --no-pin`). Annotations are never deleted: they ar
 | `new --from-file FILE [--dry-run]` | Many cards from a TOML file, linked by keys local to the file (5.1); `-` reads stdin. Checks the whole file first and writes nothing on any problem; prints each key with its new id. |
 | `wait-for-check ID --steps TEXT` | Record the steps and expected result, clear the next marker and release all claims (5.4). |
 | `reopen ID --note TEXT` | Record a failed check and return a waiting card to open, unclaimed (5.4). |
+| `review ID [EVENT]` | Read a timeline or add evidence (5.9). |
 | `done ID [--met N...\|all] [--unmet "N: WHY"]... [--unchecked "N: WHY"]... [--note TEXT] [--drop] [--date D]` | A verdict on each acceptance criterion, written into the card (3; refused while one has none, unless dropped); status done (or dropped), the date, the marker cleared, a line in Notes; says which cards that unblocked, and, when it closed the last card marked next, says which card `next` starts from now. Ends every claim on the card (5.4). |
 | `edit ID... [--title T] [--priority N] [--status S] [--next \| --no-next] [--pin \| --no-pin] [--set KEY=VALUE]... [--add KEY=VALUE]... [--remove KEY=VALUE]... [--section NAME TEXT] [--append-note TEXT] [--editor]` | Change a card or an annotation. Several IDs get the same change (`edit H-3 H-7 --no-next`), checked for every ID before anything is written; each card changed prints one line. `--set` takes a TOML literal (else text); `--add`/`--remove` edit list fields; `--note` is another name for `--append-note`; TEXT may be `-` or a file (below; stdin is read once, for every ID); `--title` and `--editor` take one ID. `--status active` takes a card and `--status open` gives it back (5.4). |
 | `annotate [ID...] --title T [--note TEXT] [--author WHO] [--pin] [--date D]` | Write an annotation over these cards (4). |
@@ -636,6 +637,85 @@ later rounds that depend on it. Removing a reply makes its request pending again
 and `mail threads CARD` before restarting waits. Do not delete the manifest or edit a running mailbox.
 
 No command here claims a card, changes its status or merges code.
+
+### 5.9 Review history
+
+Run `agenda review T-7` for the timeline and the state of each finding. `show T-7`
+adds the round count, latest reviewed head and unresolved IDs when reviews exist.
+Use `--format json` for the same data or `--format markdown` for a document.
+Existing cards need no migration. Upgrade clients before moving reviewed cards.
+Earlier versions only know about the cards and annotations.
+
+#### Recording a review
+
+Use `agenda review ID EVENT --who ROLE --body TEXT` plus the fields below. Use public
+aliases and include only evidence suitable for the repository. Roles and observations
+are self-reported. Agenda never infers the writer from local settings or reads
+correspondence. An optional `--mail` takes a message ID only. The body is literal
+text, `-` reads stdin and `--body-file PATH` reads a UTF-8 file.
+
+| Event | Additional fields | What to put in the body |
+|---|---|---|
+| `report` | `--head REF` | The author's account and measurements |
+| `round` | `--base REF --head REF --scope TEXT --checks TEXT --omitted TEXT` | Independent observations, with results in checks and gaps in omitted |
+| `finding` | `--round ID --file PATH --line N --severity LEVEL --expected TEXT` | Evidence at the reviewed head, using a repository-relative path and a positive line number |
+| `fix` | `--finding ID --head REF` | How this revision addresses the finding |
+| `recheck` | `--finding ID --head REF --result pass` or `fail` | What the reviewer tried and observed |
+| `dismiss` | `--finding ID` | The reason for dismissal |
+| `correct` | `--target ID` | Which evidence changes and what replaces it |
+| `merge` | `--round ID --base REF --head REF --checks TEXT --omitted TEXT` | Integration evidence for the actual commit and its first parent |
+
+Severity is `low`, `medium`, `high` or `critical`. Say unknown when a result is
+unavailable. Start a new round for a changed head. Several reviewers can record
+rounds on the same head. Each writer prints an event ID. Supply `--event t7-limit`
+to choose one instead. IDs must be unique in the backlog. Use lowercase letters,
+digits, underscores and hyphens, starting with a letter or digit, up to 64 characters.
+
+For example, after finding `t7-limit`, use actual branch names or commit IDs
+in the following commands. Here `integrated` is the integration commit.
+
+```bash
+agenda review T-7 fix --finding t7-limit --who builder --head topic --body "Raised the byte limit."
+agenda review T-7 recheck --finding t7-limit --who reviewer --head topic --result pass --body "32 bytes passed, 33 rejected."
+agenda review T-7 round --event t7-r2 --who reviewer --base main --head topic --scope "Parser" --checks "Boundary tests passed" --omitted "Load test" --body "Read the revised patch."
+agenda review T-7 merge --round t7-r2 --who integrator --base integrated~1 --head integrated --checks "Suite passed" --omitted "Load test" --body "Checked the merged result."
+```
+
+Commit the integration record **after** the merge. A commit cannot contain a record
+of its own final ID. Adding events never closes a card or changes its criteria.
+A fix awaits recheck. A failed recheck leaves the finding open. A dismissal or
+passing recheck resolves it. Open findings carry across rounds. Conflicting
+concurrent outcomes stay open until a follow-up addresses both. Corrections
+annotate earlier evidence and preserve the original. Use a new recheck to change
+a verdict.
+
+#### Comparing revisions
+
+`review ID` compares every round with the latest recorded integration, or with
+committed `HEAD` when no integration is recorded. `--candidate REF` selects a
+different commit. Add `--base REF` to compare the target base as well. Without
+a known target base, that comparison says unknown. Uncommitted edits are excluded.
+
+Coverage reports exact commit, identical tree on another commit, changed tree
+with paths and a Git diff command, or unknown for unavailable objects. Changes
+include documentation and review files. A previously reviewed ancestor alone
+cannot establish what was in a conflict resolution. A fresh clone can still
+read the recorded evidence if a reviewed branch has disappeared.
+
+#### Storage and recovery
+
+Each event lives in `todo/reviews/ID/EVENT.md`. Between `+++` lines the TOML
+header holds `id`, original `card`, `kind`, `who`, `after` and the event fields above.
+Writers add UTC `time` and resolve Git references to full commit IDs. The Markdown
+body holds evidence. `after` lists the previous tips of the timeline. Round,
+finding and correction links also impose ordering. Independent siblings sort by
+event ID so their order is deterministic even if clocks differ.
+
+`check` validates files and links without requiring Git objects. Keep the files
+in version control. A move copies the history to the destination card's directory,
+retaining original card and event IDs. The old stub points to the new card and
+keeps the earlier evidence. A conflicting ID at the destination stops the move.
+Commit both sides of a move. No service or mailbox is needed to read the result.
 
 ## 6. Importing a Markdown backlog
 

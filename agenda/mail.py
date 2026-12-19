@@ -2,11 +2,12 @@
 import json
 import os
 import re
-import tempfile
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
+
+from .state import publish
 
 
 class MailError(Exception):
@@ -36,24 +37,7 @@ def _load(path):
 
 
 def _publish(path, record):
-    """Publish a complete file only if its name is free. Two replies compete for the same name."""
-    f = tempfile.NamedTemporaryFile(dir=path.parent, suffix=".tmp", mode="w", encoding="utf-8", delete=False)
-    try:
-        with f:
-            json.dump(record, f, ensure_ascii=False, indent=1)
-            f.flush()
-            os.fsync(f.fileno())
-        try:
-            if os.name == "nt":
-                os.rename(f.name, path)   # On Windows rename refuses to replace an existing file.
-            else:
-                os.link(f.name, path)
-        except FileExistsError:
-            return False
-        return True
-    finally:
-        with suppress(OSError):
-            os.unlink(f.name)
+    return publish(path, lambda f: json.dump(record, f, ensure_ascii=False, indent=1))
 
 
 def _filename(message):

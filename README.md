@@ -126,6 +126,7 @@ What, why, where to start.
 | `done` | Close a card with a verdict on each acceptance criterion (`--drop` abandons it instead). |
 | `edit` | Change fields, replace a section, append a note, or open the file in your editor. |
 | `annotate`, `notes` | Write and list notes that span several cards: how they interact, where to start. |
+| `review` | Read review rounds, compare revisions or append evidence. |
 | `mail` | Send requests between worktrees, wait for answers and recover a card's correspondence. |
 | `handoff` | End a session with a pinned note that the next `next` prints first. |
 | `brief` | Print a card as the prompt for an agent you start, with its write set. |
@@ -136,7 +137,7 @@ What, why, where to start.
 | `check` | Validate the backlog: fields, links, names, decision records. For CI. Add `--branches` for local conflicts. |
 | `init`, `import` | Make a backlog, or convert a Markdown one. |
 
-The reading commands (`pick`, `next`, `show`, `list`, `notes`, `decisions`, `stale`) and mail subcommands take
+The reading commands (`pick`, `next`, `show`, `list`, `notes`, `decisions`, `stale`, `review`) and mail subcommands take
 `--format table|wide|markdown|json` and `--color auto|always|never`. For mail, use `--body` for literal text, `--body -` for stdin
 and `--body-file` for a file. Other text options accept `-` for stdin and read an existing file path automatically.
 
@@ -160,6 +161,23 @@ The [manual](docs/TASKS.md#58-correspondence-between-worktrees) covers further r
 
 Mail lives in the shared Git directory, outside the worktrees. Outside Git it uses Agenda's state directory.
 Both participants need access to the same local mailbox.
+
+### Review history that travels with a card
+
+`agenda review T-7` shows the evidence, findings, decisions and checks on the
+integrated revision. `agenda show T-7` gives a short summary. To compare a new
+candidate against every round, use `agenda review T-7 --candidate HEAD --base main`.
+
+Write each event with an explicit public role. Keep the records on a separate
+branch or in a follow-up commit to keep them out of the diff being reviewed.
+
+```bash
+agenda review T-7 round --event t7-r1 --who reviewer --base main --head topic --scope "Parser" --checks "Unit tests passed" --omitted "Load test" --body "Checked three input sizes."
+agenda review T-7 finding --event t7-limit --round t7-r1 --who reviewer --severity high --file parser.py --line 12 --expected "Accept 32 bytes" --body "21 bytes fails."
+```
+
+Commit the Markdown files in `todo/reviews/T-7/` with Git. Agenda never copies local
+mail automatically. See [the complete workflow](docs/TASKS.md#59-review-history).
 
 ### A session, start to finish
 

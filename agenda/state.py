@@ -3,7 +3,7 @@ import json
 import os
 import tempfile
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 
 
 class StateError(Exception):
@@ -63,3 +63,24 @@ def write(path, data, *, shared=False):
     if shared:
         with open(path + ".initialized", "a"):
             pass
+
+
+def publish(path, write_content):
+    """Publish a complete file only if its name is free. Concurrent writers never overwrite a record."""
+    f = tempfile.NamedTemporaryFile(dir=path.parent, suffix=".tmp", mode="w", encoding="utf-8", delete=False)
+    try:
+        with f:
+            write_content(f)
+            f.flush()
+            os.fsync(f.fileno())
+        try:
+            if os.name == "nt":
+                os.rename(f.name, path)   # On Windows rename refuses to replace an existing file.
+            else:
+                os.link(f.name, path)
+        except FileExistsError:
+            return False
+        return True
+    finally:
+        with suppress(OSError):
+            os.unlink(f.name)

@@ -23,7 +23,7 @@ import time
 import tomllib
 from contextlib import contextmanager, nullcontext
 
-from . import state
+from . import reviews, state
 
 FENCE = "+++"
 SETTINGS = "todo.toml"
@@ -72,6 +72,7 @@ Task cards for a repository: one Markdown file per card, sorted, picked, linked 
     {n} pick                 the card to do now: highest priority, oldest first, not blocked, a kind an agent may do
     {n} next                 start a session: the last handoff, then the cards marked "do this next", by priority
     {n} show ID              a card (or annotation), its related cards and the annotations that name it
+    {n} review ID            review rounds, findings, rechecks and revision coverage
     {n} list [filters]       one line per card (default: the open ones), by priority, then oldest first
     {n} new KIND TITLE       a new card with the next free id of that kind (--from-file: many, linked by keys)
     {n} done ID [--note]     close a card, saying how it was verified
@@ -1571,25 +1572,71 @@ def cmd_handoff(a):
 def cmd_show(a):
     B = _load(a)
     items = [B.get(ident) for ident in a.ids]
-    if FMT == "json":
-        return print_json([note_json(it) if it.id in B.notes else card_json(B, it, records=True) for it in items])
-    if FMT == "markdown":
-        print("\n\n".join(md_note(it) if it.id in B.notes else md_card(B, it, brief=a.brief) for it in items))
-        return
-    for ident in a.ids:
-        it = B.get(ident)
-        if ident in B.notes:
-            out = []
-            show_note(it, out)
-            print("\n".join(out))
+    output = []
+    for it in items:
+        note = it.id in B.notes
+        events = [] if note else reviews.load(B.root, it.id)
+        if FMT == "json":
+            data = note_json(it) if note else card_json(B, it, records=True)
+            if events:
+                data["review"] = reviews.summary(events)
+            output.append(data)
+            continue
+        if FMT == "markdown":
+            text = md_note(it) if note else md_card(B, it, brief=a.brief)
+        elif note:
+            lines = []
+            show_note(it, lines)
             named = [B.cards[r] for r in it.cards if r in B.cards]
             w = id_width(named)
-            for c in named:
-                print("  " + one_line(B, c, w))
+            lines.extend("  " + one_line(B, c, w) for c in named)
+            text = "\n".join(lines)
         else:
-            print(show_card(B, it, brief=a.brief, git=GitView(B)))
-        if len(a.ids) > 1:
+            text = show_card(B, it, brief=a.brief, git=GitView(B))
+        if events:
+            text += f"\n\n{reviews.brief(reviews.summary(events))}\n{HOST.name} review {it.id}"
+        output.append(text)
+    if FMT == "json":
+        return print_json(output)
+    if FMT == "markdown":
+        print("\n\n".join(output))
+        return
+    for text in output:
+        print(text)
+        if len(output) > 1:
             print("\n" + P.sep("=" * 60) + "\n")
+
+
+def _literal_body(a):
+    """Never interpret message or review prose as a local path."""
+    if a.body_file is not None:
+        return read_file(a.body_file, "--body-file").strip()
+    return read_stdin().strip() if a.body == "-" else a.body
+
+
+def cmd_review(a):
+    B = _load(a)
+    _ids_exist(B, [a.card])
+    events = reviews.load(B.root, a.card)
+    fields = {k: getattr(a, k) for k in reviews.OPTIONS if getattr(a, k) is not None}
+    if a.action:
+        if B.cards[a.card].status == "moved":
+            raise TodoError(f"card moved: see {HOST.name} show {a.card}")
+        if a.candidate:
+            raise TodoError("--candidate is for reading a review")
+        body = _literal_body(a)
+        event = reviews.append(B.root, a.card, events, a.action, fields, body)
+        if FMT == "json":
+            return print_json(event)
+        print(f"{a.card} {a.action} {event['id']} recorded in reviews/{a.card}/{event['id']}.md")
+        return
+    base = fields.pop("base", None)
+    if fields or a.body is not None or a.body_file or (base and not a.candidate):
+        raise TodoError("give an event type to write a review, or use --candidate REF [--base REF] to compare")
+    data = reviews.history(B.root, a.card, events, a.candidate, base)
+    if FMT == "json":
+        return print_json(data)
+    print(reviews.render(data, FMT == "markdown"))
 
 
 def _ids_exist(B, ids):
@@ -2241,6 +2288,7 @@ def cmd_state(a):
 def cmd_check(a):
     B = _load(a)
     problems = B.check()
+    problems.extend(reviews.problems(B.root, B.cards))
     if a.branches:
         with IdBook(B, write=False, inspect=True) as book:
             problems.extend(book.clashes)
@@ -2488,6 +2536,7 @@ def _move(a, S, T, book):
     was_next = any(S.marked_next(S.cards[i]) for i in a.ids)
     old_open = {i: c.open for i, c in S.cards.items()}       # before the stubs replace the moved cards
     plan = plan_move(S, T, a.ids, a.date or today(), renumber=a.renumber, book=book)
+    histories = reviews.plan_copy(S.root, T.root, [(old.id, new.id) for old, new in plan["cards"]])
     new_cards, new_notes = [it for _, it in plan["cards"]], [it for _, it, _ in plan["notes"]]
     taken = [it.path for it in new_cards + new_notes if os.path.exists(it.path)]
     if taken:
@@ -2504,6 +2553,8 @@ def _move(a, S, T, book):
     print(P("cards:", "bold"))
     for old, it in plan["cards"]:
         print(f"  {old.id:<7} -> {it.id:<7} {_clip(it.title, WIDTH - 22)}")
+    if histories:
+        print(f"{len(histories)} review event(s) to copy with their original ids")
     if plan["notes"]:
         print(P("annotations, copied (each old one gets a line saying where its copy is):", "bold"))
         for old, it, stays in plan["notes"]:
@@ -2538,6 +2589,7 @@ def _move(a, S, T, book):
         print(f"\n{len(plan['cards'])} card(s), {len(plan['notes'])} annotation(s) (dry run: nothing written)")
         return
     book.reserve()
+    reviews.copy_events(histories)
     for it, order in plan["save"]:
         it.save(order)
     print(f"\n{len(plan['cards'])} card(s), {len(plan['notes'])} annotation(s) moved, and `{HOST.name} check` finds nothing "
@@ -3726,10 +3778,7 @@ def cmd_mail(a):
             ident = box.init() if action == "init" else box.identity()
             result = {"id": ident, "path": path, "key": key}
         elif action in ("send", "reply"):
-            if a.body_file is not None:
-                body = read_file(a.body_file, "--body-file").strip()
-            else:
-                body = read_stdin().strip() if a.body == "-" else a.body
+            body = _literal_body(a)
             if not body.strip():
                 raise TodoError("mail needs a nonempty message")
             who = _who(a)
@@ -3830,7 +3879,7 @@ def build(prog=None):
                                       epilog=epilog, formatter_class=HelpFormatter)
         p.add_argument("--dir", metavar="PATH", default=argparse.SUPPRESS if group else None,
                        help="the backlog folder (default: found as below)")
-        if group or name in ("pick", "next", "show", "list", "notes", "decisions", "stale"):
+        if group or name in ("pick", "next", "show", "list", "notes", "decisions", "stale", "review"):
             p.add_argument("--color", choices=COLORS, default=None,
                            help="colour: auto (the default: only on a terminal, unless NO_COLOR is set), always, "
                                 f"never; ${color_env} sets the default")
@@ -4117,6 +4166,20 @@ def build(prog=None):
     p.add_argument("--replace", action="store_true", help="overwrite cards that already exist")
     p.add_argument("--dry-run", action="store_true", help="list what would be written; write nothing")
     p.set_defaults(func=cmd_import)
+    p = sub_parser("review", "read a card's review history or append one event",
+                   "Read the timeline or append an event with --who ROLE and --body TEXT. "
+                   "Use --body - for stdin. Required fields by event: " +
+                   ". ".join(kind + " " + " ".join("--" + k for k in fields) for kind, fields in reviews.FIELDS.items()))
+    p.add_argument("card", metavar="ID")
+    p.add_argument("action", nargs="?", choices=tuple(reviews.FIELDS))
+    for name, help_text in reviews.OPTIONS.items():
+        p.add_argument("--" + name, type=int if name == "line" else str, help=help_text)
+    p.add_argument("--candidate", metavar="REF", help="compare to a commit instead of the recorded integration or HEAD")
+    body = p.add_mutually_exclusive_group()
+    body.add_argument("--body", help="evidence, correction or reason as literal text, or - for stdin")
+    body.add_argument("--body-file", help="read the event body from a UTF-8 file")
+    p.set_defaults(func=cmd_review)
+
     _mail_commands(sub_parser)
     return ap
 
@@ -4149,7 +4212,7 @@ def main(argv=None, prog=None):
     try:
         rc = a.func(a)
         return 0 if rc is None else rc
-    except (TodoError, state.StateError, OSError, *HOST.errors) as e:
+    except (TodoError, reviews.ReviewError, state.StateError, OSError, *HOST.errors) as e:
         print(f"{prog}: {e}", file=sys.stderr)
         return 2
 
