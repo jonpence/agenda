@@ -1,13 +1,16 @@
 # tasks: the backlog and agenda
 
-How a repository keeps its task cards as files, and how `agenda` finds, sorts, picks, links and annotates them, so an
-agent starts on the right task without reading the whole backlog.
+Agenda keeps task cards, annotations and review evidence in a repository.
+Use the [command reference](#5-commands) for syntax and the
+[design decisions](proposals.md) for the reasons behind the workflows.
 
-Contents: 1 For an agent starting a session · 2 The backlog · 3 A card (3.1 decision records) · 4 Annotations ·
-5 Commands (5.1 many cards at once, 5.2 moving cards, 5.3 a card as an agent's prompt, 5.4 who is working on what,
-5.5 decision records, 5.6 ids, 5.7 stale cards) · 6 Importing a Markdown backlog · 7 Finding the backlog · 8 Inside another program
-
----
+| If you need to… | Read |
+|---|---|
+| Set up a backlog | [Layout](#2-the-backlog), [cards](#3-a-card), [annotations](#4-annotations) |
+| Coordinate work | [Claims](#54-who-is-working-on-what-claims), [human checks](#human-checks), [mail](#58-correspondence-between-worktrees) |
+| Upgrade or repair counters | [Migration](#upgrade-a-git-backlog), [recovery](#recovery) |
+| Verify what was reviewed | [Review history](#59-review-history), [revision comparisons](#comparing-revisions) |
+| Bring existing work into Agenda | [Import](#6-importing-a-markdown-backlog), [finding a backlog](#7-finding-the-backlog), [embedding](#8-inside-another-program) |
 
 ## 1. A session: start with next; a handoff when the user asks
 
@@ -19,6 +22,10 @@ agenda pick            # if nothing is marked: the most urgent open card an agen
 agenda show H-14       # one card in full: fields, text, related cards both ways, annotations naming it
                                # (a handoff naming it as one line)
 ```
+
+Before closing a card, check `agenda review ID` for unresolved findings. If a
+person still needs to try the change, use `agenda wait-for-check ID --steps TEXT`.
+The implementation queue skips that card while the human queue lists it.
 
 **While working:** `agenda done ID --met all --note "how it was verified"` closes a card, with a verdict on each of
 its acceptance criteria (3); new work the user asks for goes on a
@@ -57,7 +64,13 @@ todo/
   todo.toml        name, default_priority, [priorities], [kinds]
   T-1.md ...       one card per file, named by its id
   notes/N-1.md     annotations
+  reviews/T-1/     one Markdown file per review event
 ```
+
+Commit this folder with the project. In Git, counters, claims and mail live
+under the common Git directory's `agenda/` folder. They stay local. See
+[shared state](#56-ids-one-number-once-in-a-repository) before upgrading.
+
 
 ```toml
 name = "My Project"
@@ -128,6 +141,8 @@ Anything else; `done` and `edit --append-note` add here.
 
 Front matter fields are exactly these (`agenda check` flags others). The body is free Markdown; the three sections are
 the convention `new`, `done`, `edit --section` and `show --brief` work with.
+A waiting card also requires one nonempty `## Human check` section. Use
+[the human check commands](#human-checks) to change that status.
 
 `needs` says what a card asks of whoever does it, which `size` does not: a small card can turn on a choice and
 a large one can be plain work. `routine` is work that follows what is there and whose criteria can be checked.
@@ -218,16 +233,16 @@ is replaced (`agenda edit N-4 --no-pin`). Annotations are never deleted: they ar
 
 | Command | What |
 |---|---|
-| `pick [--kind K...] [-n N] [--brief] [--blocked] [--any-kind] [--active] [--routine] [--claim [--who NAME]]` | The most urgent open card (priority 1 first), oldest first among equals, leaving out cards blocked by an open dependency and kinds with `agent = false`; printed in full with what follows it. `-n` lists the top N instead. Cards someone is working on are left out too, and named in a last line (`--active` includes them). `--claim [--who NAME]` takes the card picked (5.4). |
+| `pick [--kind K...] [-n N] [--brief] [--blocked] [--any-kind] [--active] [--routine] [--claim [--who NAME]]` | The most urgent eligible card (priority 1 first), excluding waiting cards, oldest first among equals, leaving out cards blocked by an open dependency and kinds with `agent = false`; printed in full with what follows it. `-n` lists the top N instead. Cards someone is working on are left out too, and named in a last line (`--active` includes them). `--claim [--who NAME]` takes the card picked (5.4). |
 | `next [--show] [--brief]` | Start a session: the last handoff, then the cards marked next, most urgent first (the card itself when there is one; with none marked, the card `pick` would give), then the pinned annotations and those naming the cards. With more than five marked, it says so: the mark means "start here", so keep it on a few and unmark the rest (`edit ID... --no-next`; `pick` still finds them by priority). |
-| `show ID... [--brief]` | A card (or an annotation) in full, its related cards (depends, depended on, relates; both ways), the decision records it names (each with its title, path and what it left open; 3.1) and the annotations naming it; a handoff naming it is one line, its id, date and title, since it names every card of its session and would repeat under each (`show N-<n>` prints it). `--brief`: fields, the first paragraph, the criteria. |
+| `show ID... [--brief]` | A card (or an annotation) in full, its related cards (depends, depended on, relates; both ways), the decision records it names (each with its title, path and what it left open; 3.1) and the annotations naming it; a handoff naming it is one line, its id, date and title, since it names every card of its session and would repeat under each (`show N-<n>` prints it). `--brief` includes the first paragraph, criteria and pending human check. Reviewed cards include a review summary (5.9). |
 | `list [--all \| --status S] [--kind K...] [--max-priority N] [--next] [--file GLOB...] [--relates ID] [--found ID] [--decision ID] [--grep REGEX] [--sort priority\|date\|id]` | One line per card: id (and name, 3), marks (`*` next, `~` active, `w` waiting for a human check, `b` blocked, `x` done, `-` dropped, `>` moved), priority, created, size, title. Default: the cards not closed (open, active and waiting) by priority, then oldest. |
 | `new KIND TITLE [--name NAME] [--priority N] [--size S] [--needs routine\|design] [--description TEXT] [--accept TEXT]... [--depends ID...] [--relates ID...] [--found ID...\|none] [--decisions ID,...] [--files PATH...] [--note TEXT] [--next] [--date D] [--dry-run]` | A card with the next free id of the kind in the repository (5.6), and the card whose work found it (3). |
 | `new --from-file FILE [--dry-run]` | Many cards from a TOML file, linked by keys local to the file (5.1); `-` reads stdin. Checks the whole file first and writes nothing on any problem; prints each key with its new id. |
 | `wait-for-check ID --steps TEXT` | Record the steps and expected result, clear the next marker and release all claims (5.4). |
 | `reopen ID --note TEXT` | Record a failed check and return a waiting card to open, unclaimed (5.4). |
 | `review ID [EVENT]` | Read a timeline or add evidence (5.9). |
-| `done ID [--met N...\|all] [--unmet "N: WHY"]... [--unchecked "N: WHY"]... [--note TEXT] [--drop] [--date D]` | A verdict on each acceptance criterion, written into the card (3; refused while one has none, unless dropped); status done (or dropped), the date, the marker cleared, a line in Notes; says which cards that unblocked, and, when it closed the last card marked next, says which card `next` starts from now. Ends every claim on the card (5.4). |
+| `done ID [--met N...\|all] [--unmet "N: WHY"]... [--unchecked "N: WHY"]... [--note TEXT] [--drop] [--date D]` | A verdict on each acceptance criterion, written into the card (3; refused while one has none, unless dropped); status done (or dropped), the date, the marker cleared, a line in Notes; says which cards that unblocked, and, when it closed the last card marked next, says which card `next` starts from now. Ends every claim on the card (5.4). A waiting card requires `--note` even with `--drop`. |
 | `edit ID... [--title T] [--priority N] [--status S] [--next \| --no-next] [--pin \| --no-pin] [--set KEY=VALUE]... [--add KEY=VALUE]... [--remove KEY=VALUE]... [--section NAME TEXT] [--append-note TEXT] [--editor]` | Change a card or an annotation. Several IDs get the same change (`edit H-3 H-7 --no-next`), checked for every ID before anything is written; each card changed prints one line. `--set` takes a TOML literal (else text); `--add`/`--remove` edit list fields; `--note` is another name for `--append-note`; TEXT may be `-` or a file (below; stdin is read once, for every ID); `--title` and `--editor` take one ID. `--status active` takes a card and `--status open` gives it back (5.4). |
 | `annotate [ID...] --title T [--note TEXT] [--author WHO] [--pin] [--date D]` | Write an annotation over these cards (4). |
 | `handoff --note TEXT [ID...] [--next ID...] [--author WHO] [--title T] [--date D] [--force]` / `handoff --template` / `handoff --last` | End a session: a pinned handoff the next `agenda next` prints first (1); unpins the previous one; `--next` sets the markers. |
@@ -237,14 +252,18 @@ is replaced (`agenda edit N-4 --no-pin`). Annotations are never deleted: they ar
 | `decisions [--open]` | Every decision record: id, how many open cards name it, title, path, what it left open; `--open` only what is still open, less the lines since settled (5.5). |
 | `mail` | Send and answer requests in a local mailbox shared across worktrees (5.8). |
 | `stale [--all] [--min-lines N]` | Open cards whose files changed since the card was last edited (5.7). |
-| `check` | Every card and annotation well formed: front matter parses, the id matches the file, kind and priority are known, dates are `YYYY-MM-DD`, closed cards have a done date, links name real cards, a name has its form and no two open cards share one (3), `decisions` names records that are there in a backlog with a `[decisions]` table whose folder exists and has no id twice, and an open card's text names no record its `decisions` does not (3.1); a record no card names is fine. Exit 1 on a problem. |
+| `state [--dry-run] [--from-home DIR]... [--floor ID]... [--repair]` | Preview or write counters and live claims for a Git backlog (5.6). |
+| `check [--branches]` | Validate human checks and review events (5.9). Add `--branches` to detect conflicting IDs across worktrees and refs (5.6). Every card and annotation must be well formed. Front matter parses, the id matches the file, kind and priority are known, dates are `YYYY-MM-DD`, closed cards have a done date, links name real cards, a name has its form and no two open cards share one (3), `decisions` names records that are there in a backlog with a `[decisions]` table whose folder exists and has no id twice, and an open card's text names no record its `decisions` does not (3.1); a record no card names is fine. Exit 1 on a problem. |
 | `init [--name N] [--kind K=NAME]... [--user-kind K]...` | Make a backlog, or add kinds to one. |
 | `import FILE [--date D] [--replace] [--dry-run]` | Convert a Markdown backlog (6). |
 
 Every command takes `--dir PATH`. Exit codes: 0 done; 1 `check` found problems or a mail wait timed out; 2 a usage error, or no backlog.
 
-**Writing it: TEXT, `-` or a file.** Wherever an option takes TEXT (`new --description` and `--note`, `done --note`,
-`edit --section NAME TEXT` and `--append-note`, `annotate --note`, `handoff --note`), three things work:
+For mail and reviews, `--body TEXT` takes literal text. Use `--body -` for stdin
+and `--body-file PATH` to read a file. Review metadata such as `--scope` is literal.
+
+**Writing card text.** For the following options (`new --description` and `--note`, `done --note`,
+`edit --section NAME TEXT` and `--append-note`, `annotate --note`, `handoff --note`, `wait-for-check --steps` and `reopen --note`), three things work:
 - the text itself;
 - `-`: the text is read from stdin (`agenda edit T-3 --section Plan - < plan.md`, or a pipe). Its bytes are decoded as
   UTF-8 whatever the console's code page, byte-order marks at its start are dropped (Windows PowerShell 5.1 puts
@@ -258,7 +277,7 @@ Bytes that are not UTF-8 are an error (exit 2), and nothing is written. From Win
 path to a pipe: the pipe encodes with `$OutputEncoding`, and where that is ASCII (5.1's own default) every
 non-ASCII character is already a `?` when it arrives.
 
-**Reading it: `--color` and `--format`** (on `pick`, `next`, `show`, `list`, `notes`, `decisions`, `stale` and mail subcommands):
+**Reading it: `--color` and `--format`** (on `pick`, `next`, `show`, `list`, `notes`, `decisions`, `stale`, `review` and mail subcommands):
 - `--color auto|always|never`. `auto`, the default, colours only when the output is a terminal and `NO_COLOR` is not
   set, so an agent's captured output and a pipe get plain text. Ids bold; priority 1 red, 2 yellow, 4 and 5 dim; the
   next mark `*` cyan, blocked `b` magenta, done and dropped cards dim, done green; sizes and labels dim. In titles and
@@ -273,8 +292,11 @@ non-ASCII character is already a `?` when it arrives.
   lists as a table and cards and annotations as sections (their own headings nested under them), to paste into a
   document or an issue. `json` is for scripts: a card's front-matter fields as in its file (defaults filled), its
   `body`, `path`, `blocked_by`, `claims` (the live ones, 5.4) and `criteria` (3), and in `show`, `pick` and `next` its `records` (each
-  `id`, `found`, `title`, `path`, `unsettled` (`null` when the record has no such section, `""` when it is empty) and `open` (that text less the lines since settled); 3.1); an annotation's fields, `body` and `path`; `next` gives `{"handoff", "next",
-  "annotations"}`, `pick` a list of the cards it would pick (`-n`). Neither markdown nor json is ever coloured.
+  `id`, `found`, `title`, `path`, `unsettled` (`null` when the record has no such section, `""` when it is empty) and `open` (that text less the lines since settled); 3.1); an annotation's fields, `body` and `path`; `next` gives `{"handoff", "next", "suggested", "annotations"}`, `pick` a list of the cards it would pick (`-n`). Neither markdown nor json is ever coloured.
+- Waiting cards add `human_check`. Direct dependents add `waiting_on`. For a card with
+  recorded events, `show --format json` adds `review` with the round count, latest
+  head, finding states and unresolved IDs. `review ID --format json` includes the
+  underlying `events` and per-round `coverage` as well.
 - Machine defaults without typing them (environment variables): `AGENDA_COLOR` and `AGENDA_FORMAT` (an option given wins).
 
 ### 5.1 Many cards at once: new --from-file
@@ -352,6 +374,9 @@ What it does, in order:
   folder holds the same file for each (two backlogs of one repository reading one folder). Any other id would name a
   different record there, or none, so it is taken out of the field and written as a line in the card's Notes (the
   id, title and path, as `KEY:ID` links are), and the move prints a warning listing them.
+- **Reviews.** Each moved card's event files are copied to the new card's directory
+  with their original IDs and references. The originals stay with the stub. Check
+  both backlogs for duplicate event IDs before moving. See [review history](#59-review-history).
 - **Stubs.** Each moved card's file in the source becomes a stub: same id and title, status `moved`, the date as
   `done`, and one line, `Moved to KEY:ID on DATE:` and the command that shows it there (`agenda show ID --dir "<folder>"`). Old references (in commits,
   handoffs, other cards' text) still lead somewhere, and the old id is never given out again.
@@ -394,7 +419,7 @@ A card someone is working on says so in two places, each for what it can do:
 | What | `status = "active"` and `started` (the date) | a claim: the card, the checkout it was made in, who (optional), when, its write set |
 | Where | the card's front matter, in git | `claims.json` in the shared state folder (5.6) |
 | Seen by | whoever has that commit: other machines, people, history | all linked worktrees at once |
-| Not seen by | another worktree, until merged | another machine |
+| Not seen by | another checkout until it has the change | a separate clone, even on the same machine |
 | Ends | `wait-for-check`, `done` (or `edit --status open`) | the same; `brief --finish`; or 24 hours without a refresh |
 
 A card counts as taken when either says so. `pick` leaves taken cards out and ends with who has them (`left out: 1
@@ -501,14 +526,24 @@ alone is fine. Review possible conflicts by hand. Ordinary `check` stays local.
 
 #### Upgrade a Git backlog
 
-Stop old writers. Run the following from the environment with the old state.
+Pause writers and back up any `ids.json` and `claims.json` files from each old
+state folder. Upgrade all clients, including embedded copies and CI. Run the
+following from the environment with the old state for each backlog.
 Repeat `--from-home DIR` for any other state folders, or omit it for one home.
 
 ```sh
 agenda state --dry-run --from-home ../other-state
+# Verify the sources, highest numbers per kind and live claim count before writing.
 agenda state --from-home ../other-state
+agenda check
 agenda check --branches
 ```
+
+From another linked worktree, run `agenda state --dry-run`. While writers are
+paused, compare the shared directory, counters and claim count. A preview such
+as `agenda new T "Preview" --dry-run` should offer the same number in both
+worktrees. Substitute a kind in your backlog. Branch conflicts require inspection.
+Agenda leaves old history untouched.
 
 The first write to each record also imports that record from the current home.
 An explicit import can add old records later. Counters only increase. Live claims
@@ -526,7 +561,7 @@ the highest reserved ID of each kind, including annotations, for example
 above. The floor raises a lower scan result. It cannot lower an intact counter.
 Git cannot recover unseen private reservations or gaps from deleted records. Losing
 the entire state directory looks like first use. Restore damaged claims from backup
-before resuming work. The repair option only rebuilds counters.
+before resuming work. The repair option can rebuild counters only. A state write still saves the live claims.
 
 ### 5.7 Stale cards
 
@@ -570,7 +605,8 @@ check the directory before initializing. A new mailbox cannot recover missing hi
 an error if its mailbox disappears or the identity changes. The commands require access to the shared files.
 An inbox name is a routing label on a trusted machine. Anyone with file access can read or answer a request.
 
-For a review, send the card and both revisions. Agenda resolves each to a full commit ID when sending.
+Mail stays local. To keep evidence in the repository, add [review events](#59-review-history) separately.
+For a review request, send the card and both revisions. Agenda resolves each to a full commit ID when sending.
 A later checkout or branch change leaves those IDs alone. Omit both for a general question.
 
 ```bash
@@ -747,20 +783,21 @@ above the backlog is its owner: the paths of a write set and the agent brief (5.
 
 ## 8. Inside another program
 
-Agenda uses only the standard library. Its CLI is in `agenda/cli.py` and mail storage in `agenda/mail.py`. A program with its own idea of where backlogs live (a
+Agenda uses only the standard library. The CLI is in `agenda/cli.py`, shared storage helpers in `agenda/state.py`,
+mail storage in `agenda/mail.py` and review history in `agenda/reviews.py`. A program with its own idea of where backlogs live (a
 harness serving many projects) embeds it instead of forking it: subclass `agenda.cli.Host`, override what differs,
 call `agenda.cli.set_host(host)`, then `agenda.cli.main(argv, prog="yourtool cards")`. What a host supplies:
 
 | Member | What |
 |---|---|
 | `prog`, `name`, `doc` | the command as typed (`yourtool cards`), what hints put before a subcommand, how messages name the manual |
-| `env_backlog`, `env_color`, `env_format`, `env_who` | the environment variables read (the backlog, the default `--color`, `--format` and `--who`), the first that is set winning (a host keeps its old names working by listing them first) |
+| `env_backlog`, `env_color`, `env_format`, `env_who` | the environment variables read (the backlog, the default `--color`, `--format` and `--who` on claims and mail), the first that is set winning (a host keeps its old names working by listing them first) |
 | `named_backlog()` | the backlog the host's own options name, tried after `--dir` and the environment |
 | `backlog_in(folder)` | the backlog a folder's own configuration names, asked of each folder on the walk up, before `todo/todo.toml` |
 | `owner(root)` | `(key, folder)` for a backlog: the key that names it in `KEY:ID` references, the folder its paths are relative to |
 | `move_target(to)` | the backlog `move --to KEY` names |
 | `show_cmd(...)`, `init_kind_cmd(...)` | the command lines printed in stubs and errors, as they run under the host |
-| `state_dir()`, `home_name` | where `claims.json`, `ids.json` and mail outside Git are kept on this machine (5.4, 5.6, 5.8) |
+| `state_dir()`, `home_name` | the default source of legacy records during migration and the storage location outside Git (5.4, 5.6, 5.8) |
 | `brief_arguments(parser)`, `brief_extra(a, B, card, owner_dir)` | options of the host's own on `brief`, and what they add: more write-set paths (recorded and checked for overlap like `--writes`) and a last section of the prompt, for a grant beyond the agent brief |
 | `brief_file`, `brief_skip`, `read_hint`, `docs_cmd`, `doc_ref(name, section)`, `skip_dir(name)` | the agent brief's default path (a backlog's `[brief] file` wins) and the lines of it to leave out; how the host's own documents are named in a brief's Read first |
 | `which`, `epilog`, `find_hint`, `to_metavar`, `to_help`, `errors` | help text on how a backlog is found, and the host's exception types that mean exit 2 |

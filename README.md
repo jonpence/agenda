@@ -1,49 +1,79 @@
-# agenda
+# Agenda
 
-Task cards for a repository, kept as plain files. Each task is one Markdown card in `todo/`, and the `agenda`
-command picks the next one, shows it with everything linked to it, and hands a session over to whoever works next.
+Agenda keeps a team's work in Markdown cards under `todo/`. Use `agenda pick --claim`
+to take the next available task, `agenda show ID` to see its context, and
+`agenda check` to validate the backlog. It runs on Python 3.11 or later with
+the standard library.
 
-It is built for coding agents and the people who direct them: an agent starts on the right task without reading
-the whole backlog, and two agents never take the same card.
+| What do you need? | Start here | Where the information lives |
+|---|---|---|
+| Coordinate agents in linked worktrees | [Shared numbers and claims](#several-agents-at-once) | Local files under the common Git directory |
+| Find changes ready to try | [Human checks](#waiting-for-a-person-to-try-a-change) | The card's status, instructions and Notes |
+| See what was reviewed and what changed | [Review history](#review-history-that-travels-with-a-card) | Markdown events in `todo/reviews/ID/` |
 
-- **Files, not a service.** No database and no server. Cards read in an editor and diff in git.
-- **No dependencies.** Standard library only, Python 3.11 or later.
-- **Stable output.** Plain output is held byte for byte by golden tests, and every reading command has `--format json`.
+Commit cards and review files so other checkouts can read them. Linked worktrees
+share reservations, claims and mail immediately. Independent clones have separate
+local state.
 
 ## Contents
 
-1. [Install](#1-install)
+1. [Install and upgrade](#1-install)
 2. [Quick start](#2-quick-start)
 3. [Commands](#3-commands)
 4. [Scenarios](#4-scenarios)
 5. [Configuration](#5-configuration)
 6. [Documentation](#6-documentation)
-7. [Working on agenda](#7-working-on-agenda)
+7. [Working on Agenda](#7-working-on-agenda)
 8. [License](#8-license)
 
 ## 1. Install
 
-The name `agenda` on PyPI belongs to another project, so never `pip install agenda`. Install by git URL or by path.
-
-From git, pinned to a tag so a change here cannot break a build there:
-
-```bash
-python -m pip install "git+https://github.com/jonpence/agenda.git@v0.7.0"
-```
-
-From a checkout, to use it and work on it:
+From the root of this checkout, install Agenda and verify that the commands
+described here are available. The package named `agenda` on PyPI is unrelated.
 
 ```bash
-python -m pip install -e path/to/agenda
+python -m pip install -e .
+agenda --version
+agenda state --help
+agenda wait-for-check --help
+agenda review --help
 ```
 
-Either way you get the `agenda` command, and `python -m agenda` works wherever that Python runs.
-`agenda --version` says which copy is running.
+`python -m agenda` also works in the Python environment where you installed it.
+The `v0.7.0` tag predates these features. The development checkout can report
+the same version, so check the commands above before upgrading a backlog.
+
+### Upgrade an existing Git backlog
+
+Pause writers and back up the old `ids.json` and `claims.json` files if present.
+Upgrade every writer, reader and CI job. From the environment that held the old
+state, run these commands once per backlog.
+
+```bash
+agenda state --dry-run
+agenda state
+agenda check
+agenda check --branches
+```
+
+If different environments kept separate state, add `--from-home DIR` for each
+additional folder to **both** state commands. Compare the preview with the highest
+numbers issued and the live claims before writing. Resolve discrepancies first.
+Keep the originals until you have verified the result in each worktree.
+See [migration and recovery](docs/TASKS.md#upgrade-a-git-backlog).
+
+A new Git backlog initializes shared records on first use. Existing cards require
+no conversion. Mark a card as waiting only when its remaining work is a human check.
 
 ### In CI
 
-`agenda check` exits 1 when a card is malformed, so it can guard a backlog on every push. A minimal GitHub
-Actions job for a repository with a `todo/` folder:
+Run `agenda check` on the backlog checkout. It checks cards, annotations, human
+check instructions and review links without needing the original review commits.
+Use `check --branches` locally when you want to inspect other worktrees and refs.
+
+This GitHub Actions job assumes two repository variables. Set `AGENDA_REPOSITORY`
+to the Agenda repository in `owner/repo` form and `AGENDA_REVISION` to a full
+commit ID available to the runner that includes the commands above.
 
 ```yaml
 jobs:
@@ -51,10 +81,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ vars.AGENDA_REPOSITORY }}
+          ref: ${{ vars.AGENDA_REVISION }}
+          path: .tools/agenda
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: python -m pip install "git+https://github.com/jonpence/agenda.git@v0.7.0"
+      - run: python -m pip install ./.tools/agenda
       - run: agenda check
 ```
 
@@ -118,7 +153,7 @@ What, why, where to start.
 |---|---|
 | `next` | Start a session: the last handoff, then the cards it marked do-this-next. |
 | `pick` | The card to do now: most urgent, oldest first, not blocked, not taken, a kind an agent may do. `--claim` takes it. `--routine` offers only cards that need no design choice. |
-| `show ID...` | A card in full, with its related cards, the decision records it names and the annotations naming it. |
+| `show ID...` | A card in full, with related cards, decisions, annotations and a review summary when available. |
 | `list` | One line per card, with filters (`--kind`, `--status`, `--file`, `--grep`, `--found`, `--decision`, and more). |
 | `new` | Write a card, or many linked cards from one TOML file (`--from-file`). |
 | `wait-for-check` | Record what a person should try and release the card's claims. |
@@ -134,12 +169,12 @@ What, why, where to start.
 | `decisions` | List the decision records cards may name, and what each left open. |
 | `stale` | List open cards whose files changed since the card was last edited. |
 | `state` | Inspect or migrate shared Git counters and claims. Use `--dry-run` to preview. |
-| `check` | Validate the backlog: fields, links, names, decision records. For CI. Add `--branches` for local conflicts. |
+| `check` | Validate cards, annotations, decisions and review history. Add `--branches` for local ID conflicts. |
 | `init`, `import` | Make a backlog, or convert a Markdown one. |
 
 The reading commands (`pick`, `next`, `show`, `list`, `notes`, `decisions`, `stale`, `review`) and mail subcommands take
-`--format table|wide|markdown|json` and `--color auto|always|never`. For mail, use `--body` for literal text, `--body -` for stdin
-and `--body-file` for a file. Other text options accept `-` for stdin and read an existing file path automatically.
+`--format table|wide|markdown|json` and `--color auto|always|never`. For mail and reviews, use `--body` for literal text, `--body -` for stdin
+and `--body-file` for a file. Card descriptions, notes and human check steps also accept stdin or an existing file path.
 
 Exit codes: 0 done; 1 `check` found problems or a mail wait timed out; 2 a usage error, or no backlog.
 
@@ -156,6 +191,7 @@ agenda mail wait REQUEST_ID
 ```
 
 In the lead's checkout, `agenda mail reply REQUEST_ID --body-file review.md` gives the final answer.
+To preserve evidence for future clones, record a [review event](#review-history-that-travels-with-a-card).
 An early reply is still there when the builder starts waiting. Recover the IDs with `agenda mail threads T-1`.
 The [manual](docs/TASKS.md#58-correspondence-between-worktrees) covers further rounds and timeouts.
 
@@ -173,8 +209,13 @@ branch or in a follow-up commit to keep them out of the diff being reviewed.
 
 ```bash
 agenda review T-7 round --event t7-r1 --who reviewer --base main --head topic --scope "Parser" --checks "Unit tests passed" --omitted "Load test" --body "Checked three input sizes."
-agenda review T-7 finding --event t7-limit --round t7-r1 --who reviewer --severity high --file parser.py --line 12 --expected "Accept 32 bytes" --body "21 bytes fails."
+agenda review T-7 finding --event t7-limit --round t7-r1 --who reviewer --severity high --file parser.py --line 12 --expected "Accept 32 bytes" --body "A 21-byte input fails."
 ```
+
+A fix stays open until a recheck passes or the reviewer dismisses the finding.
+The comparison uses the recorded integration commit when available and otherwise
+uses `HEAD`. It reports an exact commit, an identical tree, changed paths or unknown
+coverage. A tree comparison alone cannot establish approval.
 
 Commit the Markdown files in `todo/reviews/T-7/` with Git. Agenda never copies local
 mail automatically. See [the complete workflow](docs/TASKS.md#59-review-history).
@@ -227,7 +268,7 @@ agenda list --status waiting
 agenda show T-7
 ```
 
-The card stays open, marked `w`. It blocks dependent work and leaves the agent queue.
+The card stays open, marked `w`. Agenda releases all claims and clears the next marker. It blocks dependent work and leaves the agent queue.
 If the check fails, use `agenda reopen T-7 --note "Page two clips the right margin"`.
 After a fix, request another check. When it passes, close the card with the usual
 criterion verdicts and a note saying who tried what. Each attempt stays in Notes.
@@ -282,13 +323,14 @@ docs   -> T-4     Document the orders endpoint  depends T-3
 
 ### Several agents at once
 
-Claims stop two agents taking one card. A claim marks the card `active` in its file and records it on this
-machine in the common Git directory. Linked worktrees see it immediately, even with different
+Use `pick --claim` for automatic assignment. The command records the claim and
+marks the card `active` in that checkout. Linked worktrees see it immediately, even with different
 settings for `AGENDA_HOME`. Independent clones do not share claims or counters.
 
-**Upgrading an existing backlog?** Stop older writers and run `agenda state --dry-run` from the
-environment that kept the previous counters, then `agenda state`. Include other old folders with
-`--from-home DIR`. See [migration and recovery](docs/TASKS.md#56-ids-one-number-once-in-a-repository).
+For example, two linked worktrees that both see T-10 as the last card can
+create T-11 and T-12 concurrently. A preview with `new --dry-run` reserves
+nothing. [Upgrade existing backlogs](#upgrade-an-existing-git-backlog) before
+resuming concurrent writes.
 
 ```bash
 agenda pick --claim --who "agent a"     # takes the most urgent free card; of two agents picking at once, one gets it
@@ -310,7 +352,9 @@ already in agent b's write set. When an agent finishes, end its claim so it stop
 agenda brief T-5 --finish api
 ```
 
-A claim lapses after 24 hours without a refresh, so a session that died does not hold a card forever.
+A claim expires after 24 hours without a refresh. The `active` status in the card
+remains until changed. After confirming work has stopped, use `agenda edit T-5 --status open`
+to return the card to the queue.
 
 ### Decisions that stay decided
 
@@ -379,14 +423,15 @@ decision records are. `agenda init` writes the file.
 | `AGENDA_BACKLOG` | The backlog folder, instead of walking up to `todo/todo.toml`. `--dir PATH` on any command wins. |
 | `AGENDA_FORMAT`, `AGENDA_COLOR` | The default `--format` and `--color`. |
 | `AGENDA_WHO` | The default name on a claim or mail message (`--who`). |
-| `AGENDA_HOME` | Where claims, given ids and mail outside Git are recorded on this machine. Defaults to `%LOCALAPPDATA%\agenda`, or `~/.local/share/agenda`. |
+| `AGENDA_HOME` | State folder outside Git and default source of legacy counters and claims during upgrade. Defaults to `%LOCALAPPDATA%\agenda`, or `~/.local/share/agenda`. |
 | `NO_COLOR` | Turns colour off when set. |
 
 ## 6. Documentation
 
 [docs/TASKS.md](docs/TASKS.md) is the manual: the card format, annotations, every command and option, claims,
 how ids are given, moving cards, briefs, decision records, importing a Markdown backlog, and embedding agenda in
-another program through a `Host`.
+another program through a `Host`. The [design decisions](docs/proposals.md) explain why
+shared state, human checks and tracked reviews work this way.
 
 ## 7. Working on agenda
 
@@ -396,7 +441,9 @@ python -m pytest          # must pass
 python -m ruff check .    # must say "All checks passed!"
 ```
 
-The command line is in `agenda/cli.py`. Local correspondence is stored by `agenda/mail.py`.
+The command line and card transitions live in `agenda/cli.py`. `agenda/state.py`
+provides file locks and safe writes. `agenda/mail.py` handles local correspondence
+and `agenda/reviews.py` reads, validates and compares review records.
 
 `tests/test_golden.py` and `tests/test_mail.py` compare plain output with the files in `tests/golden/`. After a deliberate
 change to the output, look at the difference, regenerate with

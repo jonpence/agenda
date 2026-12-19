@@ -75,6 +75,8 @@ Task cards for a repository: one Markdown file per card, sorted, picked, linked 
     {n} review ID            review rounds, findings, rechecks and revision coverage
     {n} list [filters]       one line per card (default: the open ones), by priority, then oldest first
     {n} new KIND TITLE       a new card with the next free id of that kind (--from-file: many, linked by keys)
+    {n} wait-for-check ID --steps TEXT  release claims and record what a person should try
+    {n} reopen ID --note TEXT  return a failed human check to the work queue
     {n} done ID [--note]     close a card, saying how it was verified
     {n} edit ID [...]        change fields, append a note, replace a section, or open the file in $EDITOR
     {n} annotate ID... --title T [--note TEXT]   a note over several cards (how they interact, where to start)
@@ -85,25 +87,27 @@ Task cards for a repository: one Markdown file per card, sorted, picked, linked 
     {n} notes [ID]           the annotations, pinned first
     {n} decisions [--open]   the decision records cards name: how many open cards name each, what each left open
     {n} stale                open cards whose files changed since the card was last edited
-    {n} check                every card well formed, ids unique, links resolve (exit 1 if not)
+    {n} state [--dry-run]    inspect or migrate shared Git counters and claims
+    {n} check [--branches]   validate cards, annotations and reviews, optionally check other refs for ID conflicts
     {n} init                 make a backlog: a folder with todo.toml
     {n} import FILE          convert a Markdown backlog (`### ID Title` cards) into cards
 
-The backlog is a folder: todo.toml (its name, kinds, priorities), one `<ID>.md` per card, and notes/ with the
-annotations (`N-<n>.md`). A card is Markdown with TOML front matter between `+++` lines (id, title, kind, priority,
+The backlog contains todo.toml, one `<ID>.md` per card, annotations under notes/ and review events under
+reviews/<ID>/. A card is Markdown with TOML front matter between `+++` lines (id, title, kind, priority,
 status, created, done, next, size, needs, depends, relates, files; and name, found and decisions, optional) and the sections
-Description, Acceptance criteria and Notes, so it reads in a text editor and diffs in git. No database. Priority 1 is
+Description, Acceptance criteria and Notes. Waiting cards also have a Human check section. No database. Priority 1 is
 the most urgent. decisions names decision records (todo.toml [decisions] says where they are), which show prints with
 what each left open.
 
-Reading it: pick, next, show, list, notes, decisions, stale and mail subcommands take --color auto|always|never (auto: colour only on a
+Reading it: pick, next, show, list, notes, decisions, stale, review and mail subcommands take --color auto|always|never (auto: colour only on a
 terminal, NO_COLOR unset) and --format table|wide|markdown|json; ${color} and ${format} set the defaults.
 
-For card text, notes and handoffs, `-` reads stdin and an existing path reads that file. For mail use --body TEXT,
+For card text, notes and handoffs, `-` reads stdin and an existing path reads that file. For mail and reviews use --body TEXT,
 --body - for stdin or --body-file PATH. Files and stdin use UTF-8, whatever the console's code page.
 
-Who works on what: `{n} pick --claim` takes the card it picks (status active in its file, and a claim on this machine
-that every worktree of the repository sees), so two agents never pick one card; `{n} done` ends it.
+Linked worktrees share numbers and claims immediately. Independent clones have separate records.
+`{n} pick --claim` takes a free card. `{n} list --status waiting` shows the human queue.
+Commit cards and reviews to share them with other checkouts.
 
 {which}
 Details: {doc}.
@@ -3895,11 +3899,9 @@ def build(prog=None):
 
     p = sub_parser("pick", "the card to do now: highest priority, oldest first, not blocked, an agent's kind",
                    "Print the card to work on now: the open card with the most urgent priority (1 first), oldest first "
-                   "among equals, leaving out cards blocked by an open dependency and kinds for a person (agent = false "
-                   "in todo.toml) and cards someone is working on (active, or claimed on this machine); then the next "
-                   "few. Its related cards and annotations are printed with it. --claim takes the card: its file "
-                   "says status active, and a claim is recorded on this machine under a lock, so of two agents "
-                   "picking at once only one gets a card.")
+                   "among equals. Skip waiting cards, blocked cards, kinds for a person (agent = false "
+                   "in todo.toml) and active or claimed cards by default. --claim records the claim under a lock "
+                   "shared by linked worktrees and marks the selected card active.")
     p.add_argument("--kind", nargs="+", metavar="K", help="only these kinds")
     p.add_argument("-n", type=int, default=1, metavar="N", help="list the top N, one line each, instead of the card")
     p.add_argument("--brief", action="store_true", help="the card's fields, first paragraph and criteria only")
@@ -4134,14 +4136,16 @@ def build(prog=None):
                    help=f"lines changed (added and deleted) that make a card stale (default {STALE_LINES})")
     p.set_defaults(func=cmd_stale)
 
-    p = sub_parser("check", "every card and annotation well formed, ids unique, links resolve (exit 1 if not)")
+    p = sub_parser("check", "validate cards, annotations and review links (exit 1 on problems)")
     p.add_argument("--branches", action="store_true", help="look for conflicting ids in worktrees and branches")
     p.set_defaults(func=cmd_check)
 
-    p = sub_parser("state", "initialize or migrate shared Git counters and claims")
+    p = sub_parser("state", "initialize or migrate shared Git counters and claims",
+                   "Preview with --dry-run before upgrading a Git backlog. Pause writers and include all previous "
+                   "state folders with --from-home. Without --dry-run this writes shared counters and claims.")
     p.add_argument("--from-home", action="append", default=[], metavar="DIR", help="include another old state folder")
-    p.add_argument("--floor", action="append", default=[], metavar="ID", help="highest number previously given, e.g. T-20")
-    p.add_argument("--repair", action="store_true", help="recover a missing or damaged counter from known sources")
+    p.add_argument("--floor", action="append", default=[], metavar="ID", help="minimum counter by kind, e.g. T-20 or N-3 (repeatable)")
+    p.add_argument("--repair", action="store_true", help="rebuild a lost or damaged counter (requires --floor unless previewing)")
     p.add_argument("--dry-run", action="store_true", help="show recovered totals without writing")
     p.set_defaults(func=cmd_state)
 
