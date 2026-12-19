@@ -232,15 +232,16 @@ is replaced (`agenda edit N-4 --no-pin`). Annotations are never deleted: they ar
 | `brief ID [--writes PATH...] [--read REF...] [--as NAME] [--who NAME] [--no-record]` / `brief ID --finish [NAME...]` | The card as the prompt for an agent you start: its write set, what to read, the card, the agent brief (5.3). With `--writes` it records a claim and the card becomes active; it warns when write sets overlap, and `--finish` ends claims (5.4). |
 | `notes [ID] [--full]` | The annotations, pinned first, or those naming a card. |
 | `decisions [--open]` | Every decision record: id, how many open cards name it, title, path, what it left open; `--open` only what is still open, less the lines since settled (5.5). |
+| `mail` | Send and answer requests in a local mailbox shared across worktrees (5.8). |
 | `stale [--all] [--min-lines N]` | Open cards whose files changed since the card was last edited (5.7). |
 | `check` | Every card and annotation well formed: front matter parses, the id matches the file, kind and priority are known, dates are `YYYY-MM-DD`, closed cards have a done date, links name real cards, a name has its form and no two open cards share one (3), `decisions` names records that are there in a backlog with a `[decisions]` table whose folder exists and has no id twice, and an open card's text names no record its `decisions` does not (3.1); a record no card names is fine. Exit 1 on a problem. |
 | `init [--name N] [--kind K=NAME]... [--user-kind K]...` | Make a backlog, or add kinds to one. |
 | `import FILE [--date D] [--replace] [--dry-run]` | Convert a Markdown backlog (6). |
 
-Every command takes `--dir PATH`. Exit codes: 0 done; 1 `check` found problems; 2 a usage error, or no backlog.
+Every command takes `--dir PATH`. Exit codes: 0 done; 1 `check` found problems or a mail wait timed out; 2 a usage error, or no backlog.
 
 **Writing it: TEXT, `-` or a file.** Wherever an option takes TEXT (`new --description` and `--note`, `done --note`,
-`edit --section NAME TEXT` and `--append-note`, `annotate --note`, `handoff --note`), three things work:
+`edit --section NAME TEXT` and `--append-note`, `annotate --note`, `handoff --note`, `mail send --body` and `mail reply --body`), three things work:
 - the text itself;
 - `-`: the text is read from stdin (`agenda edit T-3 --section Plan - < plan.md`, or a pipe). Its bytes are decoded as
   UTF-8 whatever the console's code page, byte-order marks at its start are dropped (Windows PowerShell 5.1 puts
@@ -254,7 +255,7 @@ Bytes that are not UTF-8 are an error (exit 2), and nothing is written. From Win
 path to a pipe: the pipe encodes with `$OutputEncoding`, and where that is ASCII (5.1's own default) every
 non-ASCII character is already a `?` when it arrives.
 
-**Reading it: `--color` and `--format`** (on `pick`, `next`, `show`, `list`, `notes`, `decisions` and `stale`):
+**Reading it: `--color` and `--format`** (on `pick`, `next`, `show`, `list`, `notes`, `decisions`, `stale` and mail subcommands):
 - `--color auto|always|never`. `auto`, the default, colours only when the output is a terminal and `NO_COLOR` is not
   set, so an agent's captured output and a pipe get plain text. Ids bold; priority 1 red, 2 yellow, 4 and 5 dim; the
   next mark `*` cyan, blocked `b` magenta, done and dropped cards dim, done green; sizes and labels dim. In titles and
@@ -263,7 +264,7 @@ non-ASCII character is already a `?` when it arrives.
   one). A heading is drawn as `## ═══ Acceptance criteria ════...` across the text width (the terminal's, at
   most 118 columns; `###` and deeper with `─`), its title bold cyan, so each section's start stands out; the `----`
   and `====` separators become solid lines of that width. With colour off the output is byte for byte what it always
-  was: `tests/test_golden.py` holds every view and format to the files in `tests/golden/` (after a
+  was: `tests/test_golden.py` and `tests/test_mail.py` hold the views to the files in `tests/golden/` (after a
   deliberate change, look at the difference, then `AGENDA_UPDATE_GOLDEN=1 python -m pytest tests/test_golden.py`).
 - `--format table|wide|markdown|json`. `table` is the default above. `wide` never clips a title. `markdown` prints
   lists as a table and cards and annotations as sections (their own headings nested under them), to paste into a
@@ -480,6 +481,75 @@ again and is still right) starts the count again. `show` and `pick` print the sa
 advisory and never part of `check`: whether a change matters is a judgement. JSON: each card's `id`, `base`,
 `date`, `paths`, `gone` (`{path: "deleted" | "moved to ..."}`), `lines`, `files`, `commits` and `stale`.
 
+### 5.8 Correspondence between worktrees
+
+A named inbox receives new requests. Each request has its own return address, the request ID.
+Two builders can both write to `main` and each wait for its own answer. Neither needs a permanent inbox.
+The optional `--who` or `AGENDA_WHO` gives author credit. It has no effect on delivery.
+
+Initialize once per backlog. `where` prints the mailbox ID, directory and backlog key.
+In a Git checkout the directory is under the **common** Git directory, in `agenda/mail/`, with a separate
+folder for each backlog path relative to the checkout root. Linked worktrees share it even with different
+Agenda homes. Independent clones do not. Outside Git the folder is under `AGENDA_HOME/mail/` and keyed by
+the backlog's absolute path. There the participants must share a persistent state directory.
+
+```bash
+agenda mail init
+agenda mail where
+```
+
+Only `mail init` creates a mailbox. Run it again to check the same identity. If it is missing or inaccessible,
+check the directory before initializing. A new mailbox cannot recover missing history. A watcher exits with
+an error if its mailbox disappears or the identity changes. The commands require access to the shared files.
+An inbox name is a routing label on a trusted machine. Anyone with file access can read or answer a request.
+
+For a review, send the card and both revisions. Agenda resolves each to a full commit ID when sending.
+A later checkout or branch change leaves those IDs alone. Omit both for a general question.
+
+```bash
+# Builder. The first request ID is also the thread ID.
+agenda mail send T-7 --to main --base main --head HEAD --body "Please review the new parser."
+agenda mail wait REQUEST_ID
+
+# Lead, from another worktree. This wait can start before or after the send.
+agenda mail inbox main --wait
+agenda mail reply REQUEST_ID --body review.md
+
+# Builder. A new round gets a fresh request ID in the same thread.
+agenda mail send T-7 --to main --thread ROOT_ID --base main --head HEAD --body "Please recheck."
+agenda mail wait NEW_REQUEST_ID
+```
+
+Use the printed IDs in place of `REQUEST_ID`, `ROOT_ID` and `NEW_REQUEST_ID`. A reply is the final
+answer. Do not send a progress report as a reply. Reading leaves the request pending. An answer removes
+only that request from the inbox and remains retrievable. Two readers can see the same pending request,
+so agree who handles an inbox. If two replies race, one succeeds and the other reports an error.
+
+| Command | Result |
+|---|---|
+| `mail send CARD --to INBOX --body TEXT [--who NAME] [--base REF --head REF] [--thread ROOT_ID]` | One request. Starting a thread requires the local card. Further requests must name the same card and the thread's first ID. |
+| `mail inbox INBOX [--card CARD] [--wait [SECONDS]]` | All matching unanswered requests, oldest first. Without `--wait` an empty list is a successful result. |
+| `mail reply REQUEST_ID --body TEXT [--who NAME]` | One answer carrying the exact request's card, thread and revisions. A reply cannot itself be answered. |
+| `mail wait REQUEST_ID [--timeout SECONDS]` | The answer to just this request. Returns immediately if already answered. |
+| `mail threads CARD` | All rounds grouped by thread, with request IDs, first lines, revisions, and answer IDs where present. If interrupted while sending, check here before retrying. |
+| `mail thread MESSAGE_ID` | Full correspondence for the thread containing this request or answer. Each answer follows its question. |
+
+Both waits check immediately, then about once a second until a match. With no time limit they can run for hours.
+Supply whole seconds for a deadline or zero for a single check. A wait prints once and exits. A client can start
+another after handling the results. Closing the session stops active watching. The next session can pick up
+unanswered requests and earlier replies. No service starts agents or executes messages.
+
+With `--format json`, send, reply and wait return one object. Inbox, thread and threads return arrays.
+Messages carry `id`, `thread`, `reply_to`, `card`, `to`, `who`, `body`, `base`, `head` and UTC `time`.
+Unused string fields are empty. In `threads`, `body` is the first line and `answer` is the reply ID or null.
+A timeout exits 1 with empty plain output, or JSON `[]` for an inbox and `null` for an answer. An unknown
+request or setup error exits 2. Interrupting a wait consumes nothing.
+
+The local files stay outside the working tree. They have no automatic expiry and do not travel with a push.
+Keep any permanent project decisions in the repository. Publishing uses a closed temporary file in the same
+directory, then a rename on Windows or a hard link on POSIX. Use a local filesystem that supports this.
+No command here claims a card, changes its status or merges code.
+
 ## 6. Importing a Markdown backlog
 
 `agenda import FILE` reads a backlog written as Markdown sections and writes one card per `### ID Title` section:
@@ -510,7 +580,7 @@ above the backlog is its owner: the paths of a write set and the agent brief (5.
 
 ## 8. Inside another program
 
-agenda is one module, `agenda/cli.py`, standard library only. A program with its own idea of where backlogs live (a
+Agenda uses only the standard library. Its CLI is in `agenda/cli.py` and mail storage in `agenda/mail.py`. A program with its own idea of where backlogs live (a
 harness serving many projects) embeds it instead of forking it: subclass `agenda.cli.Host`, override what differs,
 call `agenda.cli.set_host(host)`, then `agenda.cli.main(argv, prog="yourtool cards")`. What a host supplies:
 
@@ -523,7 +593,7 @@ call `agenda.cli.set_host(host)`, then `agenda.cli.main(argv, prog="yourtool car
 | `owner(root)` | `(key, folder)` for a backlog: the key that names it in `KEY:ID` references, the folder its paths are relative to |
 | `move_target(to)` | the backlog `move --to KEY` names |
 | `show_cmd(...)`, `init_kind_cmd(...)` | the command lines printed in stubs and errors, as they run under the host |
-| `state_dir()`, `home_name` | where `claims.json` and `ids.json` are kept on this machine (5.4, 5.6) |
+| `state_dir()`, `home_name` | where `claims.json`, `ids.json` and mail outside Git are kept on this machine (5.4, 5.6, 5.8) |
 | `brief_arguments(parser)`, `brief_extra(a, B, card, owner_dir)` | options of the host's own on `brief`, and what they add: more write-set paths (recorded and checked for overlap like `--writes`) and a last section of the prompt, for a grant beyond the agent brief |
 | `brief_file`, `brief_skip`, `read_hint`, `docs_cmd`, `doc_ref(name, section)`, `skip_dir(name)` | the agent brief's default path (a backlog's `[brief] file` wins) and the lines of it to leave out; how the host's own documents are named in a brief's Read first |
 | `which`, `epilog`, `find_hint`, `to_metavar`, `to_help`, `errors` | help text on how a backlog is found, and the host's exception types that mean exit 2 |

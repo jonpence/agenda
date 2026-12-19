@@ -124,6 +124,7 @@ What, why, where to start.
 | `done` | Close a card with a verdict on each acceptance criterion (`--drop` abandons it instead). |
 | `edit` | Change fields, replace a section, append a note, or open the file in your editor. |
 | `annotate`, `notes` | Write and list notes that span several cards: how they interact, where to start. |
+| `mail` | Send requests between worktrees, wait for answers and recover a card's correspondence. |
 | `handoff` | End a session with a pinned note that the next `next` prints first. |
 | `brief` | Print a card as the prompt for an agent you start, with its write set. |
 | `move` | Carry cards to another backlog, leaving stubs behind. |
@@ -132,13 +133,30 @@ What, why, where to start.
 | `check` | Validate the backlog: fields, links, names, decision records. For CI. |
 | `init`, `import` | Make a backlog, or convert a Markdown one. |
 
-The reading commands (`pick`, `next`, `show`, `list`, `notes`, `decisions`, `stale`) take
+The reading commands (`pick`, `next`, `show`, `list`, `notes`, `decisions`, `stale`) and mail subcommands take
 `--format table|wide|markdown|json` and `--color auto|always|never`. Wherever an option takes text, `-` reads it
 from stdin and the path of an existing file reads that file.
 
-Exit codes: 0 done; 1 `check` found problems; 2 a usage error, or no backlog.
+Exit codes: 0 done; 1 `check` found problems or a mail wait timed out; 2 a usage error, or no backlog.
 
 ## 4. Scenarios
+
+### A review across worktrees
+
+Once per backlog, run `agenda mail init`. The lead waits for requests with `agenda mail inbox main --wait`.
+A builder sends a request and waits for its answer using the ID printed by `send`.
+
+```bash
+agenda mail send T-1 --to main --base main --head HEAD --body "Please review the parser."
+agenda mail wait REQUEST_ID
+```
+
+In the lead's checkout, `agenda mail reply REQUEST_ID --body review.md` gives the final answer.
+An early reply is still there when the builder starts waiting. Recover the IDs with `agenda mail threads T-1`.
+The [manual](docs/TASKS.md#58-correspondence-between-worktrees) covers further rounds and timeouts.
+
+Mail lives in the shared Git directory, outside the worktrees. Outside Git it uses Agenda's state directory.
+Both participants need access to the same local mailbox.
 
 ### A session, start to finish
 
@@ -316,8 +334,8 @@ decision records are. `agenda init` writes the file.
 |---|---|
 | `AGENDA_BACKLOG` | The backlog folder, instead of walking up to `todo/todo.toml`. `--dir PATH` on any command wins. |
 | `AGENDA_FORMAT`, `AGENDA_COLOR` | The default `--format` and `--color`. |
-| `AGENDA_WHO` | The default name on a claim (`--who`). |
-| `AGENDA_HOME` | Where claims and given ids are recorded on this machine. Defaults to `%LOCALAPPDATA%\agenda`, or `~/.local/share/agenda`. |
+| `AGENDA_WHO` | The default name on a claim or mail message (`--who`). |
+| `AGENDA_HOME` | Where claims, given ids and mail outside Git are recorded on this machine. Defaults to `%LOCALAPPDATA%\agenda`, or `~/.local/share/agenda`. |
 | `NO_COLOR` | Turns colour off when set. |
 
 ## 6. Documentation
@@ -334,11 +352,11 @@ python -m pytest          # must pass
 python -m ruff check .    # must say "All checks passed!"
 ```
 
-The tool is one module, `agenda/cli.py`.
+The command line is in `agenda/cli.py`. Local correspondence is stored by `agenda/mail.py`.
 
-`tests/test_golden.py` compares every view's plain output with the files in `tests/golden/`. After a deliberate
+`tests/test_golden.py` and `tests/test_mail.py` compare plain output with the files in `tests/golden/`. After a deliberate
 change to the output, look at the difference, regenerate with
-`AGENDA_UPDATE_GOLDEN=1 python -m pytest tests/test_golden.py`, and say why in the commit.
+`AGENDA_UPDATE_GOLDEN=1 python -m pytest tests/test_golden.py tests/test_mail.py`, and say why in the commit.
 
 ## 8. License
 

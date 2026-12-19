@@ -12,6 +12,7 @@ import copy
 import datetime
 import fnmatch
 import glob
+import hashlib
 import json
 import os
 import re
@@ -75,6 +76,7 @@ Task cards for a repository: one Markdown file per card, sorted, picked, linked 
     {n} handoff --note TEXT  end a session: a pinned, annotated handoff for the next agent (replaces the last one)
     {n} move ID... --to {to}  carry cards to another backlog: new ids there, links rewritten, stubs left behind
     {n} brief ID --writes P  a card as an agent's prompt: write set, what to read, the agent brief (overlaps warned)
+    {n} mail ...             send a request, watch an inbox, answer a request or read its thread
     {n} notes [ID]           the annotations, pinned first
     {n} decisions [--open]   the decision records cards name: how many open cards name each, what each left open
     {n} stale                open cards whose files changed since the card was last edited
@@ -89,7 +91,7 @@ Description, Acceptance criteria and Notes, so it reads in a text editor and dif
 the most urgent. decisions names decision records (todo.toml [decisions] says where they are), which show prints with
 what each left open.
 
-Reading it: pick, next, show, list, notes, decisions and stale take --color auto|always|never (auto: colour only on a
+Reading it: pick, next, show, list, notes, decisions, stale and mail subcommands take --color auto|always|never (auto: colour only on a
 terminal, NO_COLOR unset) and --format table|wide|markdown|json; ${color} and ${format} set the defaults.
 
 Writing it: wherever an option takes TEXT (a description, a note, a section, a handoff), `-` reads it from stdin and
@@ -119,7 +121,7 @@ class Host:
     which = ("Which backlog: --dir PATH; else $AGENDA_BACKLOG; else, walking up from the current folder, the first "
              "folder\nholding a todo/todo.toml.")
     epilog = ("which backlog: --dir PATH, else $AGENDA_BACKLOG, else walking up from the current folder: the first "
-              "todo/todo.toml.\nexit codes: 0 done; 1 `check` found problems; 2 a usage error, or no backlog.")
+              "todo/todo.toml.\nexit codes: 0 done; 1 `check` found problems or a mail wait timed out; 2 a usage error, or no backlog.")
     find_hint = ""                        # in "no backlog found: give --dir, <here>or make one": other ways to name one
     to_metavar = "PATH"                   # move --to
     to_help = "where: a backlog folder (the one holding todo.toml)"
@@ -3329,6 +3331,170 @@ def cmd_import(a):
 
 # --- the command line -----------------------------------------------------------------------------------------------
 
+# Local correspondence. The address belongs to the inbox. The return address is the exact request id.
+def _mailbox(B):
+    from .mail import Mailbox
+
+    top, common = git_of(B)
+    if top:
+        parent = os.path.join(os.path.realpath(os.path.join(B.root, common)), "agenda")
+        # Distinguish several backlogs in one repository, even if their last folder names match.
+        key = os.path.normcase(os.path.relpath(os.path.realpath(B.root), os.path.realpath(top))).replace("\\", "/")
+    else:
+        # git_of also returns None on a Git failure. Never silently switch a worktree to private mail.
+        folder = os.path.realpath(B.root)
+        while True:
+            if os.path.lexists(os.path.join(folder, ".git")):
+                raise TodoError(f"cannot locate the common Git directory for {B.root}: check git rev-parse")
+            if os.path.dirname(folder) == folder:
+                break
+            folder = os.path.dirname(folder)
+        parent = HOST.state_dir()
+        key, _ = checkout_of(B)
+    directory = os.path.join(parent, "mail", hashlib.sha256(os.fsencode(key)).hexdigest())
+    return Mailbox(directory, key), directory, key
+
+
+def _mail_commit(B, ref):
+    if not git_of(B)[0]:
+        raise TodoError("mail --base and --head need a Git repository")
+    oid = _git(B.root, "rev-parse", "--verify", "--end-of-options", ref + "^{commit}") if ref else None
+    if not oid:
+        raise TodoError(f"no such commit: {ref!r}")
+    return oid
+
+
+def _mail_wait(read, timeout):
+    """Read before sleeping, including once at the deadline. No cursor or read receipts."""
+    deadline = None if timeout is None else time.monotonic() + timeout
+    while True:
+        result = read()
+        if result:
+            return result
+        remaining = 1 if deadline is None else deadline - time.monotonic()
+        if remaining <= 0:
+            return result
+        time.sleep(min(1, remaining))
+
+
+def _mail_inbox(box, address, card):
+    messages = box.read()
+    answered = {m["reply_to"] for m in messages if m["reply_to"]}
+    return sorted((m for m in messages if m["to"] == address and m["id"] not in answered
+                   and (not card or m["card"] == card)), key=lambda m: (m["time"], m["id"]))
+
+
+def _mail_history(box, a):
+    messages = box.read()
+    replies = {m["reply_to"]: m for m in messages if m["reply_to"]}
+    requests = [m for m in messages if not m["reply_to"]]
+    if a.action == "thread":
+        root = next((m["thread"] for m in messages if m["id"] == a.id), None)
+        if not root:
+            raise TodoError(f"no such mail message: {a.id}")
+        requests = [m for m in requests if m["thread"] == root]
+    else:
+        requests = [m for m in requests if m["card"] == a.card]
+    # Keep an answer next to its question even when clocks disagree or timestamps coincide.
+    starts = {m["id"]: m["time"] for m in requests if m["id"] == m["thread"]}
+    requests.sort(key=lambda m: (starts[m["thread"]], m["thread"], m["id"] != m["thread"], m["time"], m["id"]))
+    rows = []
+    for m in requests:
+        answer = replies.get(m["id"])
+        if a.action == "threads":
+            rows.append({**m, "body": m["body"].splitlines()[0], "answer": answer["id"] if answer else None})
+        else:
+            rows.append(m)
+            if answer:
+                rows.append(answer)
+    return rows
+
+
+def _print_mail(action, result):
+    if FMT == "json":
+        print_json(result)
+        return
+    if action in ("init", "where"):
+        print(f"mailbox {result['id']}\n{result['path']}\nbacklog {result['key']}")
+        return
+    if not result:
+        print("no matching mail")
+        return
+    for i, m in enumerate(result if isinstance(result, list) else [result]):
+        if i:
+            print()
+        heading = f"{m['card']}  {m['id']}"
+        heading += f"  reply to {m['reply_to']}" if m["reply_to"] else f"  to {m['to']}"
+        if m["who"]:
+            heading += f"  by {m['who']}"
+        print("## " + heading if FMT == "markdown" else P(heading, "bold"))
+        print(f"{m['time']}  thread {m['thread']}")
+        if m["head"]:
+            print(f"{m['base']}..{m['head']}")
+        if "answer" in m:
+            print(f"answered by {m['answer']}" if m["answer"] else "waiting for an answer")
+        print()
+        print(P.body(m["body"]))
+
+
+def _mail_name(name):
+    if not name.strip() or name != name.strip() or not name.isprintable():
+        raise TodoError("mail names must be printable, without leading or trailing whitespace")
+    return name
+
+
+def cmd_mail(a):
+    from .mail import MailError
+
+    B = _load(a)
+    box, path, key = _mailbox(B)
+    action = a.action
+    waiting = action == "wait" or hasattr(a, "wait")
+    try:
+        if action in ("init", "where"):
+            ident = box.init() if action == "init" else box.identity()
+            result = {"id": ident, "path": path, "key": key}
+        elif action in ("send", "reply"):
+            body = _text(a.body, "--body")
+            if not body.strip():
+                raise TodoError("mail needs a nonempty --body")
+            who = _who(a)
+            if who:
+                _mail_name(who)
+            if action == "reply":
+                result = box.reply(a.id, who, body)
+            else:
+                if not a.thread:
+                    _ids_exist(B, [a.card])
+                if (a.base is None) != (a.head is None):
+                    raise TodoError("give both --base and --head, or neither")
+                base = head = ""
+                if a.head is not None:
+                    base, head = _mail_commit(B, a.base), _mail_commit(B, a.head)
+                result = box.send(a.card, _mail_name(a.to), who, body, base, head, a.thread)
+        elif action == "inbox":
+            address = _mail_name(a.address)
+            if not waiting:
+                result = _mail_inbox(box, address, a.card)
+            else:
+                result = _mail_wait(lambda: _mail_inbox(box, address, a.card), a.wait)
+        elif action == "wait":
+            result = _mail_wait(lambda: box.answer(a.id), a.timeout)
+        else:
+            result = _mail_history(box, a)
+    except KeyboardInterrupt:
+        if waiting:
+            return 130
+        raise
+    except MailError as e:
+        raise TodoError(str(e)) from None
+    if waiting and not result:
+        if FMT == "json":
+            print_json(result)
+        return 1
+    _print_mail(action, result)
+
+
 class HelpFormatter(argparse.RawDescriptionHelpFormatter):
     """Every command's -h: descriptions printed as written (they are wrapped at 118 columns by hand), options
     wrapped at the same width whatever the terminal, so the help reads the same in a console and in an agent's log."""
@@ -3339,17 +3505,58 @@ class HelpFormatter(argparse.RawDescriptionHelpFormatter):
         super().__init__(prog, **kw)
 
 
+def _seconds(value):
+    if not re.fullmatch("[0-9]{1,9}", value):
+        raise argparse.ArgumentTypeError("expected a whole number of seconds, zero or more")
+    return int(value)
+
+
+def _mail_commands(sub_parser):
+    p = sub_parser("mail", "local correspondence shared by linked worktrees")
+    commands = p.add_subparsers(dest="action", required=True)
+
+    def command(name, description):
+        parser = sub_parser(name, description, group=commands)
+        parser.set_defaults(func=cmd_mail)
+        return parser
+
+    command("init", "create the shared mailbox once, or show its identity")
+    command("where", "show this backlog's mailbox path and identity")
+    send = command("send", "send a request to an inbox, printing the id to wait for")
+    send.add_argument("card", metavar="CARD")
+    send.add_argument("--to", required=True, metavar="INBOX", help="a name such as main")
+    send.add_argument("--thread", metavar="ROOT", default="", help="continue a thread with a new request id")
+    send.add_argument("--base", help="base Git revision to resolve with --head")
+    send.add_argument("--head", help="Git revision to review")
+    reply = command("reply", "give the one final answer to a request, removing it from the pending inbox")
+    reply.add_argument("id", metavar="REQUEST")
+    for parser in (send, reply):
+        parser.add_argument("--who", help="optional author credit, independent of delivery")
+        parser.add_argument("--body", required=True, metavar="TEXT", help="message, file path or - for stdin")
+    p = command("inbox", "list unanswered requests without consuming them")
+    p.add_argument("address", metavar="INBOX")
+    p.add_argument("--card", help="only requests about this card")
+    p.add_argument("--wait", nargs="?", const=None, default=argparse.SUPPRESS, type=_seconds, metavar="SECONDS",
+                   help="wait for a match, indefinitely if seconds omitted (timeout exits 1)")
+    p = command("wait", "wait for the answer to one request, even when already answered")
+    p.add_argument("id", metavar="REQUEST")
+    p.add_argument("--timeout", type=_seconds, metavar="SECONDS", help="exit 1 after this long (default: wait indefinitely)")
+    command("thread", "read all questions and answers in one thread").add_argument("id", metavar="MESSAGE")
+    command("threads", "list threads and their requests for a card").add_argument("card", metavar="CARD")
+
+
 def build(prog=None):
     prog = prog or HOST.prog
     epilog = HOST.epilog
     color_env, format_env = HOST.env_color[0], HOST.env_format[0]
 
-    def sub_parser(name, help_, desc=None):
-        p = sub.add_parser(name, help=help_, description=textwrap.fill((desc or help_)[0].upper() + (desc or help_)[1:],
-                                                                       WIDTH),
-                           epilog=epilog, formatter_class=HelpFormatter)
-        p.add_argument("--dir", metavar="PATH", help="the backlog folder (default: found as below)")
-        if name in ("pick", "next", "show", "list", "notes", "decisions", "stale"):
+    def sub_parser(name, help_, desc=None, group=None):
+        desc = desc or help_
+        p = (group or sub).add_parser(name, help=help_, description=textwrap.fill(desc[0].upper() + desc[1:], WIDTH),
+                                      epilog=epilog, formatter_class=HelpFormatter)
+        p.add_argument("--dir", metavar="PATH", default=argparse.SUPPRESS if group else None,
+                       help="the backlog folder (default: found as below)")
+        if group or name in ("pick", "next", "show", "list", "notes", "decisions", "stale"):
             p.add_argument("--color", choices=COLORS, default=None,
                            help="colour: auto (the default: only on a terminal, unless NO_COLOR is set), always, "
                                 f"never; ${color_env} sets the default")
@@ -3619,6 +3826,7 @@ def build(prog=None):
     p.add_argument("--replace", action="store_true", help="overwrite cards that already exist")
     p.add_argument("--dry-run", action="store_true", help="list what would be written; write nothing")
     p.set_defaults(func=cmd_import)
+    _mail_commands(sub_parser)
     return ap
 
 
