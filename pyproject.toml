@@ -1,7 +1,7 @@
 # agenda: `python -m pip install -e <this folder>` to work on it, or from git (README 1). The name `agenda` on PyPI is
 # someone else's package: install this one by path or git URL, never by name.
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -9,6 +9,8 @@ name = "agenda"
 dynamic = ["version"]
 description = "Task cards for a repository: one Markdown file per card, picked, linked and annotated for agents"
 readme = "README.md"
+license = "BSD-3-Clause"
+license-files = ["LICENSE"]
 requires-python = ">=3.11"
 dependencies = []
 

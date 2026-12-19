@@ -19,6 +19,7 @@ the whole backlog, and two agents never take the same card.
 5. [Configuration](#5-configuration)
 6. [Documentation](#6-documentation)
 7. [Working on agenda](#7-working-on-agenda)
+8. [License](#8-license)
 
 ## 1. Install
 
@@ -338,3 +339,7 @@ The tool is one module, `agenda/cli.py`.
 `tests/test_golden.py` compares every view's plain output with the files in `tests/golden/`. After a deliberate
 change to the output, look at the difference, regenerate with
 `AGENDA_UPDATE_GOLDEN=1 python -m pytest tests/test_golden.py`, and say why in the commit.
+
+## 8. License
+
+BSD 3-Clause. See [LICENSE](LICENSE).
