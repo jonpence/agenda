@@ -1,12 +1,34 @@
 # agenda
 
-Task cards for a repository, kept as files: one Markdown card per task in `todo/`, with a command that picks the next
-one, shows it with everything linked to it, and hands a session over to the next agent. Standard library only,
-Python 3.11 or later. No database, no server: the cards read in an editor and diff in git.
+Task cards for a repository, kept as plain files. Each task is one Markdown card in `todo/`, and the `agenda`
+command picks the next one, shows it with everything linked to it, and hands a session over to whoever works next.
 
-Contents: 1 Install · 2 A first backlog · 3 The commands · 4 Documents · 5 Working on agenda
+It is built for coding agents and the people who direct them: an agent starts on the right task without reading
+the whole backlog, and two agents never take the same card.
+
+- **Files, not a service.** No database and no server. Cards read in an editor and diff in git.
+- **No dependencies.** Standard library only, Python 3.11 or later.
+- **Stable output.** Plain output is held byte for byte by golden tests, and every reading command has `--format json`.
+
+## Contents
+
+1. [Install](#1-install)
+2. [Quick start](#2-quick-start)
+3. [Commands](#3-commands)
+4. [Scenarios](#4-scenarios)
+5. [Configuration](#5-configuration)
+6. [Documentation](#6-documentation)
+7. [Working on agenda](#7-working-on-agenda)
 
 ## 1. Install
+
+The name `agenda` on PyPI belongs to another project, so never `pip install agenda`. Install by git URL or by path.
+
+From git, pinned to a tag so a change here cannot break a build there:
+
+```bash
+python -m pip install "git+https://github.com/jonpence/agenda.git@v0.7.0"
+```
 
 From a checkout, to use it and work on it:
 
@@ -14,25 +36,13 @@ From a checkout, to use it and work on it:
 python -m pip install -e path/to/agenda
 ```
 
-That puts the `agenda` command in Python's Scripts folder; `python -m agenda` works wherever that Python runs.
+Either way you get the `agenda` command, and `python -m agenda` works wherever that Python runs.
 `agenda --version` says which copy is running.
 
-The name `agenda` on PyPI belongs to another project: never `pip install agenda`. Install by path or by git URL.
+### In CI
 
-**From git, with no checkout** (another repository's CI, another machine). Pin a tag, so a change here cannot break
-a build there:
-
-```bash
-python -m pip install "git+https://github.com/jonpence/agenda.git@v0.3.0"
-```
-
-pip clones the repository, builds a wheel and installs it; nothing but Python 3.11+ and git is needed, and agenda
-has no dependencies. A local repository works the same way, which is how this is tested before a push:
-`python -m pip install "git+file:///C:/Users/you/dev/agenda@v0.3.0"`.
-
-**In CI: check the backlog on every push.** `agenda check` exits 1 when a card is malformed (front matter that does
-not parse, an id that does not match its file, an unknown kind or priority, a link to a card that is not there). A
-minimal GitHub Actions job for a repository with a `todo/` folder:
+`agenda check` exits 1 when a card is malformed, so it can guard a backlog on every push. A minimal GitHub
+Actions job for a repository with a `todo/` folder:
 
 ```yaml
 jobs:
@@ -43,73 +53,288 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: python -m pip install "git+https://github.com/jonpence/agenda.git@v0.3.0"
+      - run: python -m pip install "git+https://github.com/jonpence/agenda.git@v0.7.0"
       - run: agenda check
 ```
 
-`agenda check` finds `todo/todo.toml` from the repository's top, where a job starts; `agenda check --dir PATH` names
-another folder. While this repository is private, the job's own token cannot read it: store a fine-grained personal
-access token with read access to this repository's contents as the secret `AGENDA_TOKEN` in the repository that
-runs the job, and install with it:
-
-```yaml
-      - run: python -m pip install "git+https://x-access-token:${{ secrets.AGENDA_TOKEN }}@github.com/jonpence/agenda.git@v0.3.0"
-```
-
-## 2. A first backlog
+## 2. Quick start
 
 ```bash
-agenda init --kind T="engineering" --user-kind D     # makes todo/todo.toml; D cards are for a person, never picked
-agenda new T "Parse the config" --name config-parser --priority 2 --description "What, why, where to start." \
-    --accept "it parses"
-agenda pick                                          # the most urgent open card an agent may do
-agenda done T-1 --note "tests pass"
-agenda check                                         # every card well formed (exit 1 if not)
+# Make a backlog. T cards are engineering work; D cards are for a person and are never offered to an agent.
+agenda init --name "Shop" --kind T="engineering" --user-kind D
+
+# Write a card, with the criteria that say when it is finished.
+agenda new T "Parse the config" --name config-parser --priority 2 \
+    --description "What, why, where to start." \
+    --accept "it parses every file in tests/data" --accept "errors name the line"
+
+agenda pick      # the most urgent open card an agent may do, printed in full
+agenda list      # one line per open card
+
+# Close it with a verdict on each criterion.
+agenda done T-1 --met 1 --unchecked "2: no malformed file to try yet" --note "pytest: 12 passed"
+
+agenda check     # every card well formed (exit 1 if not)
 ```
 
 The backlog is found by walking up from the current folder to the first `todo/todo.toml`, so the commands work
-from anywhere in the repository; `--dir PATH` or `AGENDA_BACKLOG` names one outright.
+from anywhere in the repository.
 
-`--name` is optional: a short name of two to four hyphenated words, printed beside the id (`T-1 config-parser`) so
-a list says what each card is. Cards are still referred to by id (`docs/TASKS.md` 3).
+A card is Markdown with TOML front matter, written by `agenda new` and readable by hand:
 
-## 3. The commands
+```markdown
++++
+id = "T-1"
+name = "config-parser"
+title = "Parse the config"
+kind = "T"
+priority = 2
+status = "open"
+created = "2026-12-19"
+next = false
+depends = []
+relates = []
+files = []
++++
 
-`agenda -h` lists them; `agenda <command> -h` has every option.
+## Description
 
-| Command | What |
+What, why, where to start.
+
+## Acceptance criteria
+
+- it parses every file in tests/data
+- errors name the line
+
+## Notes
+```
+
+## 3. Commands
+
+`agenda -h` lists them, and `agenda <command> -h` has every option.
+
+| Command | What it does |
 |---|---|
-| `next` | start a session: the last handoff, then the cards it marked do-this-next |
-| `pick` | the card to do now: most urgent, oldest first, not blocked, not taken, a kind an agent may do; `--claim` takes it, so two agents never pick one card |
-| `show ID...` | a card in full, its related cards both ways, the decision records it names with what each left open, the annotations naming it |
-| `list` | one line per card, with filters |
-| `new`, `done`, `edit` | write, close and change cards (`new --from-file`: many at once, linked by keys) |
-| `annotate`, `notes` | notes over several cards: how they interact, where to start |
-| `handoff` | end a session: a pinned note the next `next` prints first |
-| `move` | carry cards to another backlog, leaving stubs |
-| `brief` | a card as the prompt for an agent you start, with its write set |
-| `decisions` | every decision record cards may name: how many open cards name it, what it left open (`--open`: only those) |
-| `check` | validate the backlog (for CI): fields, links, names, decision records |
-| `init`, `import` | make a backlog; convert a Markdown one |
+| `next` | Start a session: the last handoff, then the cards it marked do-this-next. |
+| `pick` | The card to do now: most urgent, oldest first, not blocked, not taken, a kind an agent may do. `--claim` takes it. `--routine` offers only cards that need no design choice. |
+| `show ID...` | A card in full, with its related cards, the decision records it names and the annotations naming it. |
+| `list` | One line per card, with filters (`--kind`, `--status`, `--file`, `--grep`, `--found`, `--decision`, and more). |
+| `new` | Write a card, or many linked cards from one TOML file (`--from-file`). |
+| `done` | Close a card with a verdict on each acceptance criterion (`--drop` abandons it instead). |
+| `edit` | Change fields, replace a section, append a note, or open the file in your editor. |
+| `annotate`, `notes` | Write and list notes that span several cards: how they interact, where to start. |
+| `handoff` | End a session with a pinned note that the next `next` prints first. |
+| `brief` | Print a card as the prompt for an agent you start, with its write set. |
+| `move` | Carry cards to another backlog, leaving stubs behind. |
+| `decisions` | List the decision records cards may name, and what each left open. |
+| `stale` | List open cards whose files changed since the card was last edited. |
+| `check` | Validate the backlog: fields, links, names, decision records. For CI. |
+| `init`, `import` | Make a backlog, or convert a Markdown one. |
 
-Reading commands take `--format table|wide|markdown|json` and `--color auto|always|never`; plain output is stable
-(the golden tests hold it byte for byte), since agents read it.
+The reading commands (`pick`, `next`, `show`, `list`, `notes`, `decisions`, `stale`) take
+`--format table|wide|markdown|json` and `--color auto|always|never`. Wherever an option takes text, `-` reads it
+from stdin and the path of an existing file reads that file.
 
-## 4. Documents
+Exit codes: 0 done; 1 `check` found problems; 2 a usage error, or no backlog.
 
-| Document | What |
+## 4. Scenarios
+
+### A session, start to finish
+
+An agent begins every session the same way and leaves a handoff when asked to.
+
+```bash
+agenda next                      # the last session's handoff, then the cards it marked next
+agenda show T-5                  # one card in full
+# ... do the work ...
+agenda done T-5 --met all --note "pytest: 14 passed"
+
+agenda handoff --template > handoff.md     # the sections to fill: Done this session, State, Next, Watch out
+agenda handoff --note handoff.md --next T-6 T-7 --author "your name"
+```
+
+The handoff is pinned, so the next `agenda next` prints it first, followed by T-6 and T-7. The previous handoff
+is unpinned and kept as history.
+
+### Closing a card honestly
+
+`done` refuses a card with acceptance criteria until each one has a verdict, and lists what is missing:
+
+```console
+$ agenda done T-1 --note "tests pass"
+agenda: T-1 has 2 acceptance criteria; say of each whether it was met (criteria 1, 2 not yet):
+  1. it parses every file in tests/data
+  2. errors name the line
+```
+
+Give a verdict by number. The verdicts are written into the card as task boxes, with the reason under any
+criterion that was not met or not checked:
+
+```bash
+agenda done T-1 --met all --note "pytest: 12 passed"
+agenda done T-1 --met 1 --unmet "2: the line number is off by one" --note "see the failing test"
+agenda done T-1 --met 1 --unchecked "2: no malformed file to try yet"
+agenda done T-1 --drop --note "superseded by T-9"          # abandoned: needs no verdicts
+```
+
+### A build plan: many linked cards at once
+
+A card's id is given only when it is written, so cards written together cannot name each other by id. Put them
+in one TOML file, give each a local `key`, and link them by key:
+
+```toml
+# plan.toml
+[defaults]
+kind = "T"
+priority = 2
+
+[[card]]
+key = "schema"
+title = "Design the orders table"
+name = "orders-schema"
+needs = "design"
+accept = ["the migration applies to an empty database"]
+
+[[card]]
+key = "api"
+title = "Add the orders endpoint"
+name = "orders-api"
+needs = "routine"
+depends = ["schema"]                 # the card above, by its key
+files = ["src/orders.py"]
+accept = ["GET /orders returns the seeded rows", "an unknown id is a 404"]
+
+[[card]]
+key = "docs"
+title = "Document the orders endpoint"
+depends = ["api"]
+priority = 4
+```
+
+```console
+$ agenda new --from-file plan.toml --dry-run      # checks the whole file and writes nothing
+$ agenda new --from-file plan.toml
+schema -> T-2     Design the orders table
+api    -> T-3     Add the orders endpoint  depends T-2
+docs   -> T-4     Document the orders endpoint  depends T-3
+```
+
+`pick` leaves a card out while anything it depends on is open, so T-3 is offered only once T-2 is done.
+`pick --routine` would skip T-2 altogether, because it is marked as needing a design choice.
+
+### Several agents at once
+
+Claims stop two agents taking one card. A claim marks the card `active` in its file and records it on this
+machine, where every worktree and checkout of the repository sees it at once.
+
+```bash
+agenda pick --claim --who "agent a"     # takes the most urgent free card; of two agents picking at once, one gets it
+agenda pick                             # the next agent is offered a different card, and told what was left out
+agenda done T-3 --met all               # closes the card and ends the claim
+```
+
+A coordinator that starts agents itself hands each one a card, a write set and the rules with `brief`:
+
+```bash
+agenda brief T-5 --writes src/refunds.py tests/test_refunds.py --as api --who "agent b" > api-prompt.md
+agenda brief T-5 --writes "tests/test_*.py" --as tests --who "agent c" > tests-prompt.md
+```
+
+The prompt goes to stdout and warnings go to stderr. The second command warns, because its glob overlaps a file
+already in agent b's write set. When an agent finishes, end its claim so it stops warning:
+
+```bash
+agenda brief T-5 --finish api
+```
+
+A claim lapses after 24 hours without a refresh, so a session that died does not hold a card forever.
+
+### Decisions that stay decided
+
+If the repository keeps decision records as Markdown files, a card can name the ones it rests on. Whoever opens
+the card then sees what was settled and what was left open. Point the backlog at the records in `todo/todo.toml`:
+
+```toml
+[decisions]
+path = "../docs/decisions"       # relative to the backlog folder
+```
+
+A record is a file such as `docs/decisions/0007-orders-are-immutable.md`, with a `Not settled` section saying
+what it left open.
+
+```console
+$ agenda edit T-5 --add decisions=0007
+$ agenda show T-5
+...
+decision records:
+  0007  Orders are immutable
+        docs/decisions/0007-orders-are-immutable.md
+        not settled:
+          - Whether refunds are orders of their own.
+          - How long cancelled orders are kept. Settled by record 0009.
+
+$ agenda decisions --open            # what is still to be decided, across every record
+$ agenda list --decision 0007        # the open cards that rest on a record
+```
+
+`check` fails when an open card's text mentions a record that its `decisions` field does not name.
+
+### Splitting a project in two
+
+`move` carries cards to another backlog. A card keeps its id where that id is free, links between moved cards
+follow them, and a stub stays behind so old references still lead somewhere.
+
+```bash
+agenda move T-4 --to ../billing/todo --dry-run     # prints the plan and writes nothing
+agenda move T-4 --to ../billing/todo
+```
+
+A link that would cross the two backlogs is cut and written as a note on the card, since links resolve within one
+backlog only.
+
+### Cards that have gone stale
+
+A card describes the code as it was when the card was written. `stale` lists the open cards whose files have
+changed since the card was last edited, so a fresh session does not trust an outdated description:
+
+```console
+$ agenda stale
+T-3 orders-api ~  P2  2026-12-19        Add the orders endpoint
+                  since 2026-12-19 (19b3056): 80 lines in 1 file(s); 1 commit(s)
+```
+
+It is advisory and needs git. Editing the card, even to note that it is still right, starts the count again.
+
+## 5. Configuration
+
+`todo/todo.toml` holds the backlog's name, its priorities and its kinds (the id prefixes), plus two optional
+tables: `[brief]` names the agent brief file that `agenda brief` appends, and `[decisions]` says where the
+decision records are. `agenda init` writes the file.
+
+| Environment variable | What it sets |
 |---|---|
-| `docs/TASKS.md` | the manual: the card format, annotations, every command, moving cards, briefs, importing, how the backlog is found, embedding agenda in another program |
+| `AGENDA_BACKLOG` | The backlog folder, instead of walking up to `todo/todo.toml`. `--dir PATH` on any command wins. |
+| `AGENDA_FORMAT`, `AGENDA_COLOR` | The default `--format` and `--color`. |
+| `AGENDA_WHO` | The default name on a claim (`--who`). |
+| `AGENDA_HOME` | Where claims and given ids are recorded on this machine. Defaults to `%LOCALAPPDATA%\agenda`, or `~/.local/share/agenda`. |
+| `NO_COLOR` | Turns colour off when set. |
 
-## 5. Working on agenda
+## 6. Documentation
+
+[docs/TASKS.md](docs/TASKS.md) is the manual: the card format, annotations, every command and option, claims,
+how ids are given, moving cards, briefs, decision records, importing a Markdown backlog, and embedding agenda in
+another program through a `Host`.
+
+## 7. Working on agenda
 
 ```bash
 python -m pip install -e .[dev]
-python -m pytest          # seconds; must pass
+python -m pytest          # must pass
 python -m ruff check .    # must say "All checks passed!"
 ```
 
+The tool is one module, `agenda/cli.py`.
+
 `tests/test_golden.py` compares every view's plain output with the files in `tests/golden/`. After a deliberate
-change to the output, look at the difference, regenerate with `AGENDA_UPDATE_GOLDEN=1 python -m pytest
-tests/test_golden.py`, and say why in the commit. The tool is one module, `agenda/cli.py`; a program that embeds it
-supplies a `Host` (`docs/TASKS.md` 8).
+change to the output, look at the difference, regenerate with
+`AGENDA_UPDATE_GOLDEN=1 python -m pytest tests/test_golden.py`, and say why in the commit.

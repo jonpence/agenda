@@ -5,7 +5,7 @@ agent starts on the right task without reading the whole backlog.
 
 Contents: 1 For an agent starting a session · 2 The backlog · 3 A card (3.1 decision records) · 4 Annotations ·
 5 Commands (5.1 many cards at once, 5.2 moving cards, 5.3 a card as an agent's prompt, 5.4 who is working on what,
-5.5 decision records) · 6 Importing a Markdown backlog · 7 Finding the backlog · 8 Inside another program
+5.5 decision records, 5.6 ids, 5.7 stale cards) · 6 Importing a Markdown backlog · 7 Finding the backlog · 8 Inside another program
 
 ---
 
@@ -20,7 +20,8 @@ agenda show H-14       # one card in full: fields, text, related cards both ways
                                # (a handoff naming it as one line)
 ```
 
-**While working:** `agenda done ID --note "how it was verified"` closes a card; new work the user asks for goes on a
+**While working:** `agenda done ID --met all --note "how it was verified"` closes a card, with a verdict on each of
+its acceptance criteria (3); new work the user asks for goes on a
 card (`agenda new`), never only in the conversation. Many cards at once (a build plan, cards depending on each other):
 write them in one TOML file with a local key each and `agenda new --from-file FILE` (5.1), never a throwaway script.
 
@@ -305,7 +306,7 @@ note = "Anything else."
 ```
 
 The fields are `agenda new`'s: `key`, `kind`, `title`, `name`, `priority`, `size`, `needs`, `description`, `accept`,
-`depends`, `relates`, `decisions`, `files`, `note`, `next`, `date`; a card's own value wins over `[defaults]`.
+`depends`, `relates`, `found`, `decisions`, `files`, `note`, `next`, `date`; a card's own value wins over `[defaults]`.
 `agenda new --from-file FILE` checks the whole file first and writes nothing (exit 2, every problem listed) on: TOML
 that does not parse, an unknown key or a value of the wrong type, a card without a title or kind, a kind or priority
 the backlog does not have, a key used twice or shaped like an id, a name of the wrong form or one an open card or
@@ -401,7 +402,7 @@ An active card is not closed: it still blocks the cards that depend on it, and `
 ```bash
 agenda pick --claim --who "agent a"     # take the most urgent free card: of two agents picking at once, one gets it
 agenda edit T-7 --status active         # take a card you name;  --status open  gives it back
-agenda done T-7 --note "tests pass"     # closes it and ends its claims
+agenda done T-7 --met all --note "tests pass"   # closes it and ends its claims
 ```
 
 | How a claim is made or ended | What happens |
@@ -522,7 +523,7 @@ call `agenda.cli.set_host(host)`, then `agenda.cli.main(argv, prog="yourtool car
 | `owner(root)` | `(key, folder)` for a backlog: the key that names it in `KEY:ID` references, the folder its paths are relative to |
 | `move_target(to)` | the backlog `move --to KEY` names |
 | `show_cmd(...)`, `init_kind_cmd(...)` | the command lines printed in stubs and errors, as they run under the host |
-| `state_dir()`, `home_name` | where `claims.json` is kept on this machine (5.4) |
+| `state_dir()`, `home_name` | where `claims.json` and `ids.json` are kept on this machine (5.4, 5.6) |
 | `brief_arguments(parser)`, `brief_extra(a, B, card, owner_dir)` | options of the host's own on `brief`, and what they add: more write-set paths (recorded and checked for overlap like `--writes`) and a last section of the prompt, for a grant beyond the agent brief |
 | `brief_file`, `brief_skip`, `read_hint`, `docs_cmd`, `doc_ref(name, section)`, `skip_dir(name)` | the agent brief's default path (a backlog's `[brief] file` wins) and the lines of it to leave out; how the host's own documents are named in a brief's Read first |
 | `which`, `epilog`, `find_hint`, `to_metavar`, `to_help`, `errors` | help text on how a backlog is found, and the host's exception types that mean exit 2 |

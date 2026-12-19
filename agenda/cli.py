@@ -89,8 +89,8 @@ Description, Acceptance criteria and Notes, so it reads in a text editor and dif
 the most urgent. decisions names decision records (todo.toml [decisions] says where they are), which show prints with
 what each left open.
 
-Reading it: pick, next, show, list and notes take --color auto|always|never (auto: colour only on a terminal, NO_COLOR
-unset) and --format table|wide|markdown|json; ${color} and ${format} set the defaults.
+Reading it: pick, next, show, list, notes, decisions and stale take --color auto|always|never (auto: colour only on a
+terminal, NO_COLOR unset) and --format table|wide|markdown|json; ${color} and ${format} set the defaults.
 
 Writing it: wherever an option takes TEXT (a description, a note, a section, a handoff), `-` reads it from stdin and
 the path of an existing file reads that file; both as UTF-8, whatever the console's code page.
@@ -156,7 +156,7 @@ class Host:
         return f'{self.prog} init --dir "{root}" --kind {kind}="{name}"'
 
     def state_dir(self):
-        """The folder for what belongs to this machine and to no repository (claims.json)."""
+        """The folder for what belongs to this machine and to no repository (claims.json, ids.json)."""
         env = os.environ.get("AGENDA_HOME")
         if env:
             return os.path.abspath(env)
