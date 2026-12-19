@@ -121,6 +121,8 @@ What, why, where to start.
 | `show ID...` | A card in full, with its related cards, the decision records it names and the annotations naming it. |
 | `list` | One line per card, with filters (`--kind`, `--status`, `--file`, `--grep`, `--found`, `--decision`, and more). |
 | `new` | Write a card, or many linked cards from one TOML file (`--from-file`). |
+| `wait-for-check` | Record what a person should try and release the card's claims. |
+| `reopen` | Return a waiting card to the work queue with a note about the failure. |
 | `done` | Close a card with a verdict on each acceptance criterion (`--drop` abandons it instead). |
 | `edit` | Change fields, replace a section, append a note, or open the file in your editor. |
 | `annotate`, `notes` | Write and list notes that span several cards: how they interact, where to start. |
@@ -196,6 +198,24 @@ agenda done T-1 --met 1 --unmet "2: the line number is off by one" --note "see t
 agenda done T-1 --met 1 --unchecked "2: no malformed file to try yet"
 agenda done T-1 --drop --note "superseded by T-9"          # abandoned: needs no verdicts
 ```
+
+### Waiting for a person to try a change
+
+When the implementation is ready, write down what to try and what should happen.
+
+```bash
+agenda wait-for-check T-7 --steps "Preview two pages in landscape. Both margins should fit."
+agenda list --status waiting
+agenda show T-7
+```
+
+The card stays open, marked `w`. It blocks dependent work and leaves the agent queue.
+If the check fails, use `agenda reopen T-7 --note "Page two clips the right margin"`.
+After a fix, request another check. When it passes, close the card with the usual
+criterion verdicts and a note saying who tried what. Each attempt stays in Notes.
+
+Upgrade all readers and CI before using `waiting`. Commit the card so other
+worktrees can pick up the change. See [human checks](docs/TASKS.md#human-checks).
 
 ### A build plan: many linked cards at once
 

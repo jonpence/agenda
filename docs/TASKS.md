@@ -97,7 +97,7 @@ name = "config-parser"     # optional: a short name shown beside the id (below)
 title = "One line"
 kind = "T"
 priority = 2
-status = "open"            # open | active (someone is on it, 5.4) | done | dropped | moved (a stub, 5.2)
+status = "open"            # open | active (someone is on it, 5.4) | waiting (human check) | done | dropped | moved (a stub, 5.2)
 created = "2026-10-20"
 started = ""               # the date it became active
 done = ""                  # the date, once done or dropped
@@ -221,9 +221,11 @@ is replaced (`agenda edit N-4 --no-pin`). Annotations are never deleted: they ar
 | `pick [--kind K...] [-n N] [--brief] [--blocked] [--any-kind] [--active] [--routine] [--claim [--who NAME]]` | The most urgent open card (priority 1 first), oldest first among equals, leaving out cards blocked by an open dependency and kinds with `agent = false`; printed in full with what follows it. `-n` lists the top N instead. Cards someone is working on are left out too, and named in a last line (`--active` includes them). `--claim [--who NAME]` takes the card picked (5.4). |
 | `next [--show] [--brief]` | Start a session: the last handoff, then the cards marked next, most urgent first (the card itself when there is one; with none marked, the card `pick` would give), then the pinned annotations and those naming the cards. With more than five marked, it says so: the mark means "start here", so keep it on a few and unmark the rest (`edit ID... --no-next`; `pick` still finds them by priority). |
 | `show ID... [--brief]` | A card (or an annotation) in full, its related cards (depends, depended on, relates; both ways), the decision records it names (each with its title, path and what it left open; 3.1) and the annotations naming it; a handoff naming it is one line, its id, date and title, since it names every card of its session and would repeat under each (`show N-<n>` prints it). `--brief`: fields, the first paragraph, the criteria. |
-| `list [--all \| --status S] [--kind K...] [--max-priority N] [--next] [--file GLOB...] [--relates ID] [--found ID] [--decision ID] [--grep REGEX] [--sort priority\|date\|id]` | One line per card: id (and name, 3), marks (`*` next, `~` active, `b` blocked, `x` done, `-` dropped, `>` moved), priority, created, size, title. Default: the cards not closed (open and active) by priority, then oldest. |
+| `list [--all \| --status S] [--kind K...] [--max-priority N] [--next] [--file GLOB...] [--relates ID] [--found ID] [--decision ID] [--grep REGEX] [--sort priority\|date\|id]` | One line per card: id (and name, 3), marks (`*` next, `~` active, `w` waiting for a human check, `b` blocked, `x` done, `-` dropped, `>` moved), priority, created, size, title. Default: the cards not closed (open, active and waiting) by priority, then oldest. |
 | `new KIND TITLE [--name NAME] [--priority N] [--size S] [--needs routine\|design] [--description TEXT] [--accept TEXT]... [--depends ID...] [--relates ID...] [--found ID...\|none] [--decisions ID,...] [--files PATH...] [--note TEXT] [--next] [--date D] [--dry-run]` | A card with the next free id of the kind in the repository (5.6), and the card whose work found it (3). |
 | `new --from-file FILE [--dry-run]` | Many cards from a TOML file, linked by keys local to the file (5.1); `-` reads stdin. Checks the whole file first and writes nothing on any problem; prints each key with its new id. |
+| `wait-for-check ID --steps TEXT` | Record the steps and expected result, clear the next marker and release all claims (5.4). |
+| `reopen ID --note TEXT` | Record a failed check and return a waiting card to open, unclaimed (5.4). |
 | `done ID [--met N...\|all] [--unmet "N: WHY"]... [--unchecked "N: WHY"]... [--note TEXT] [--drop] [--date D]` | A verdict on each acceptance criterion, written into the card (3; refused while one has none, unless dropped); status done (or dropped), the date, the marker cleared, a line in Notes; says which cards that unblocked, and, when it closed the last card marked next, says which card `next` starts from now. Ends every claim on the card (5.4). |
 | `edit ID... [--title T] [--priority N] [--status S] [--next \| --no-next] [--pin \| --no-pin] [--set KEY=VALUE]... [--add KEY=VALUE]... [--remove KEY=VALUE]... [--section NAME TEXT] [--append-note TEXT] [--editor]` | Change a card or an annotation. Several IDs get the same change (`edit H-3 H-7 --no-next`), checked for every ID before anything is written; each card changed prints one line. `--set` takes a TOML literal (else text); `--add`/`--remove` edit list fields; `--note` is another name for `--append-note`; TEXT may be `-` or a file (below; stdin is read once, for every ID); `--title` and `--editor` take one ID. `--status active` takes a card and `--status open` gives it back (5.4). |
 | `annotate [ID...] --title T [--note TEXT] [--author WHO] [--pin] [--date D]` | Write an annotation over these cards (4). |
@@ -392,7 +394,7 @@ A card someone is working on says so in two places, each for what it can do:
 | Where | the card's front matter, in git | `claims.json` in the shared state folder (5.6) |
 | Seen by | whoever has that commit: other machines, people, history | all linked worktrees at once |
 | Not seen by | another worktree, until merged | another machine |
-| Ends | `done` (or `edit --status open`) | the same; `brief --finish`; or 24 hours without a refresh |
+| Ends | `wait-for-check`, `done` (or `edit --status open`) | the same; `brief --finish`; or 24 hours without a refresh |
 
 A card counts as taken when either says so. `pick` leaves taken cards out and ends with who has them (`left out: 1
 active (T-3 here, by agent a, 2 h ago; --active includes them)`: `here` is this checkout, otherwise the other
@@ -413,7 +415,7 @@ agenda done T-7 --met all --note "tests pass"   # closes it and ends its claims
 | `brief ID --writes P...` | records the write set as a claim and marks the card active (a line on stderr says the card file changed). Briefing the card again replaces that claim |
 | `brief ID --writes P... --as NAME` | a work package: briefs of one card under different names are separate claims, each compared with the others, so two agents on one card are warned of an overlap like any two |
 | `brief ID --finish [NAME...]` | ends the card's claims, or the named work packages': they stop warning. The card stays active until `done` |
-| `done ID`, `edit ID --status open` | ends every claim on the card; `--status open` also clears `started` |
+| `done ID`, `wait-for-check ID`, `edit ID --status open` | ends every claim on the card; `--status open` also clears `started` |
 
 Claims are kept per repository, not per folder: inside git the key is the repository's common git folder and the
 backlog's path in the checkout, so two worktrees of one repository share their claims and two unrelated backlogs
@@ -421,6 +423,45 @@ never do (outside git it is the backlog's folder). A claim lapses 24 hours after
 session that died does not hold a card forever; the `active` in the card file does not lapse, and its date shows
 how old it is. Give such a card back with `edit ID --status open`. A backlog with active cards needs this version
 of the tool wherever it is checked: an older `check` rejects the status and the field.
+
+#### Human checks
+
+Leave partly implemented cards open or active. Once the only remaining work is for a
+person to try the change, use `wait-for-check` on an open or active card. The command
+adds a dated request and one nonempty `## Human check` section. Give concrete steps and
+an expected result. Steps and notes accept literal text, a file path or `-` for stdin.
+Use `###` for subheadings inside these sections.
+
+```sh
+agenda wait-for-check T-7 --steps "Preview two pages in landscape. Check both margins."
+agenda list --status waiting
+agenda show T-7 --brief
+agenda reopen T-7 --note "The second page lost its right margin."
+# After the fix
+agenda wait-for-check T-7 --steps "Repeat the two-page test with both paper sizes."
+agenda done T-7 --met all --note "The print reviewer confirmed both pages fit at each size."
+```
+
+The last command assumes the card has criteria. Omit `--met all` if it has none.
+Closing or dropping a waiting card requires a note. Give the tester and result or
+the reason for abandoning the work. Reopening records the failure, clears the start
+date and leaves the card unclaimed. Either way the steps are archived in Notes.
+To correct instructions during a wait, `edit ID --section "Human check" TEXT` retains
+the previous steps in Notes. Use the dedicated commands for changes to or from waiting.
+`check` rejects a waiting card with a done date, a next marker or missing, blank or
+duplicate instructions.
+
+Waiting cards count as open. The default list marks them with `w`. JSON includes
+`human_check` on a waiting card and `waiting_on` on direct dependents, alongside the
+usual `blocked_by`. Neither `pick` nor `next` offers the waiting card, even with a
+stale handoff or explicit pick flags. A dependent stays blocked until its prerequisite
+closes. While a human check is pending, `pick --blocked` can display a dependent for
+inspection. Adding `--claim` skips it. Use `brief ID` without a write set for a
+read-only summary of either card. Handoff text remains as originally written.
+
+Existing cards need no conversion. Upgrade all readers, including CI, before using
+this status. Like other card fields it travels in Git. A checkout with an older
+version of the card still sees the previous status. Pick from an up-to-date backlog.
 
 ### 5.5 Decision records from their side: list --decision and decisions
 

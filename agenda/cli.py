@@ -51,7 +51,8 @@ UNSETTLED = "Not settled"
 SETTLED = "Settled by"
 NOTE_FIELDS = ["id", "title", "created", "author", "cards", "pinned", "handoff"]
 # active: someone is working on it (not closed: it still blocks what depends on it); moved: a stub `move` left
-STATUSES = ("open", "active", "done", "dropped", "moved")
+STATUSES = ("open", "active", "waiting", "done", "dropped", "moved")
+HUMAN_CHECK = "Human check"
 SECTIONS = ("Description", "Acceptance criteria", "Notes")
 DEFAULT_PRIORITIES = {1: "now", 2: "soon", 3: "normal", 4: "later", 5: "someday"}
 ID_RE = re.compile(r"^([A-Z][A-Za-z]*)-(\d+)$")
@@ -438,7 +439,12 @@ class Item:
 
     @property
     def open(self):
-        """Not closed: open, or active (someone is on it)."""
+        """Unfinished cards retain their names and block dependent cards."""
+        return self.workable or self.status == "waiting"
+
+    @property
+    def workable(self):
+        """The card itself still has work for an agent."""
         return self.status in ("open", "active")
 
     def section(self, name):
@@ -676,6 +682,15 @@ class Backlog:
     def blocked(self, c):
         return [d for d in c.depends if d in self.cards and self.cards[d].open]
 
+    def waiting_on(self, c):
+        return [i for i in self.blocked(c) if self.cards[i].status == "waiting"]
+
+    def pending_check(self, c):
+        return c.status == "waiting" or bool(self.waiting_on(c))
+
+    def marked_next(self, c):
+        return c.next and c.workable and not self.waiting_on(c)
+
     def related(self, c):
         """[(card, how)] for every card linked to `c`, either way."""
         out = {}
@@ -736,6 +751,8 @@ class Backlog:
                 out.append(f"{where}: no created date")
             if c.status in STATUSES and not c.open and not c.done:
                 out.append(f"{where}: {c.status} but no done date")
+            if c.status == "waiting":
+                out.extend(f"{where}: {problem}" for problem in waiting_problems(c))
             if c.status == "active" and not c.started:
                 out.append(f"{where}: active but no started date")
             for k in ("depends", "relates", "found"):
@@ -940,7 +957,7 @@ def _clip(s, n):
 
 
 def _marks(B, c):
-    mark = {"done": "x", "dropped": "-", "moved": ">"}.get(c.status) or ("~" if taken(B, c) else "*" if c.next
+    mark = {"waiting": "w", "done": "x", "dropped": "-", "moved": ">"}.get(c.status) or ("~" if taken(B, c) else "*" if c.next
                                                                          else " ")
     return mark + ("b" if c.open and B.blocked(c) else " ")
 
@@ -963,7 +980,7 @@ def one_line(B, c, w=7):
     if not P.on:
         return head + title
     shut = not c.open
-    m0 = {"*": P("*", "cyan", "bold"), "~": P("~", "yellow", "bold"), "x": P("x", "green"), "-": P("-", "dim"), ">": P(">", "dim")}.get(mark[0], mark[0])
+    m0 = {"w": P("w", "yellow", "bold"), "*": P("*", "cyan", "bold"), "~": P("~", "yellow", "bold"), "x": P("x", "green"), "-": P("-", "dim"), ">": P(">", "dim")}.get(mark[0], mark[0])
     m1 = P("b", "magenta") if mark[1] == "b" else mark[1]
     created = c.created or "?"
     ident = (P(c.id, "dim" if shut else "bold") + (" " + P(str(c.name), "cyan") if c.name else "")
@@ -1025,6 +1042,8 @@ def show_card(B, c, brief=False, skip_notes=(), git=None):
     if c.depends:
         out.append(_label(f"depends on: {', '.join(c.depends)}")
                    + (P(f"   (BLOCKED by open {', '.join(blocked)})", "magenta") if blocked else ""))
+    if waiting := B.waiting_on(c):
+        out.append(_label("awaiting human check: " + ", ".join(waiting)))
     if c.relates:
         out.append(_label(f"relates to: {', '.join(c.relates)}"))
     if c.found:
@@ -1047,6 +1066,8 @@ def show_card(B, c, brief=False, skip_notes=(), git=None):
         out += [P.inline(ln) for ln in desc[:12]]
         if len(desc) > 12:
             out.append(P(f"  ... ({len(desc) - 12} more lines: {HOST.name} show {c.id})", "dim"))
+        if c.status == "waiting":
+            out += ["", "Human check:", P.body(c.section(HUMAN_CHECK))]
         acc = c.section(CRITERIA)
         if acc:
             out += ["", P.heading("## Acceptance criteria") if P.on else "Acceptance criteria:",
@@ -1127,6 +1148,10 @@ def card_json(B, c, records=False):
            "criteria": [{"n": n, "text": it.text, "verdict": it.verdict, "reason": it.reason}
                         for n, it in enumerate(criteria(c.section(CRITERIA))[1], 1)],
            "path": c.path, "body": c.body}
+    if c.status == "waiting":
+        out["human_check"] = c.section(HUMAN_CHECK)
+    if waiting := B.waiting_on(c):
+        out["waiting_on"] = waiting
     if records:
         out["records"] = [record_json(i, r) for i, r in B.card_records(c)]
     return out
@@ -1188,8 +1213,12 @@ def md_card(B, c, brief=False):
                        ("decisions", c.decisions), ("files", c.files)):
         if ids:
             out.append(f"- {label}: {', '.join(ids)}")
+    if waiting := B.waiting_on(c):
+        out.append("- awaiting human check: " + ", ".join(waiting))
     if brief:
         out += ["", (c.section("Description") or c.body).split("\n\n")[0]]
+        if c.status == "waiting":
+            out += ["", "#### Human check", "", c.section(HUMAN_CHECK)]
         acc = c.section("Acceptance criteria")
         if acc:
             out += ["", "#### Acceptance criteria", "", acc]
@@ -1265,9 +1294,10 @@ def cmd_list(a):
         return
     moved = ", > moved" if any(c.status == "moved" for c in cs) else ""
     active = "~ active, " if any(taken(B, c) for c in cs) else ""
+    waiting = "w waiting for a human check, " if any(c.status == "waiting" for c in cs) else ""
     w = id_width(cs)
     print(P(f"{'id':<{w}}{'':2s} {'P':2s}  {'created':10s}  {'size':<6}title", "dim")
-          + P(f"        (* next, {active}b blocked, x done, - dropped{moved})", "dim"))
+          + P(f"        (* next, {active}{waiting}b blocked, x done, - dropped{moved})", "dim"))
     for c in cs:
         print(one_line(B, c, w))
     print(P(f"\n{len(cs)} card(s); {sum(c.open for c in B.cards.values())} open of {len(B.cards)} in {B.root}", "dim"))
@@ -1308,10 +1338,13 @@ def cmd_decisions(a):
 
 def cmd_pick(a):
     B = _load(a)
-    cs = [c for c in B.cards.values() if c.open and (a.kind is None or c.kind in a.kind)]
+    candidates = [c for c in B.cards.values() if c.open and (a.kind is None or c.kind in a.kind)]
+    cs = [c for c in candidates if c.workable]
+    waiting = len(candidates) - len(cs)
+    waiting_hint = f"{waiting} waiting for a human check ({HOST.name} list --status waiting)" if waiting else ""
     skipped_user = [c for c in cs if not B.agent_kind(c.kind)] if not a.any_kind else []
     cs = [c for c in cs if c not in skipped_user]
-    blocked = [c for c in cs if B.blocked(c)] if not a.blocked else []
+    blocked = [c for c in cs if B.blocked(c) and (not a.blocked or (a.claim and B.waiting_on(c)))]
     cs = [c for c in cs if c not in blocked]
     active = [c for c in cs if taken(B, c)] if not a.active else []
     cs = [c for c in cs if c not in active]
@@ -1337,8 +1370,8 @@ def cmd_pick(a):
         return print_json([card_json(B, c, records=True) for c in cs[:max(1, a.n)]])
     if not cs:
         print("nothing to pick: no open, unblocked card" + (" of those kinds" if a.kind else ""))
-        if left_active:
-            print(P("\nleft out: " + left_active, "dim"))
+        if left_active or waiting_hint:
+            print(P("\nleft out: " + "; ".join(filter(None, (left_active, waiting_hint))), "dim"))
         return 0
     if FMT == "markdown":
         print(md_table(B, cs[:a.n]) if a.n > 1 else md_card(B, cs[0], brief=a.brief))
@@ -1357,11 +1390,12 @@ def cmd_pick(a):
     if claimed:
         print(f"\nclaimed: {claimed.id} is active, yours until `{HOST.name} done {claimed.id}` "
               f"(`{HOST.name} edit {claimed.id} --status open` gives it back)")
-    left = []
+    left = [waiting_hint] if waiting_hint else []
     if skipped_user:
         left.append(f"{len(skipped_user)} for a person (kinds with agent = false; --any-kind includes them)")
     if blocked:
-        left.append(f"{len(blocked)} blocked by open dependencies (--blocked includes them)")
+        hint = "human checks still prevent claims" if a.blocked else "--blocked includes them"
+        left.append(f"{len(blocked)} blocked by open dependencies ({hint})")
     if left_active:
         left.append(left_active)
     if not_routine:
@@ -1374,7 +1408,7 @@ def cmd_pick(a):
 
 def most_urgent(B):
     """The card `pick` gives with no options: open, not blocked, an agent's kind, nobody working on it."""
-    cs = [c for c in B.cards.values() if c.open and B.agent_kind(c.kind) and not B.blocked(c) and not taken(B, c)]
+    cs = [c for c in B.cards.values() if c.workable and B.agent_kind(c.kind) and not B.blocked(c) and not taken(B, c)]
     return min(cs, key=B.sort_key, default=None)
 
 
@@ -1386,7 +1420,7 @@ def latest_handoff(B):
 
 def cmd_next(a):
     B = _load(a)
-    cs = sorted((c for c in B.cards.values() if c.next and c.open), key=B.sort_key)
+    cs = sorted((c for c in B.cards.values() if B.marked_next(c)), key=B.sort_key)
     suggested = None if cs else most_urgent(B)       # nothing marked: start where `pick` would
     h = latest_handoff(B)
     shown = {n.id for n in B.notes.values() if n.handoff and not n.pinned}   # superseded handoffs: `show` has them
@@ -1498,6 +1532,9 @@ def cmd_handoff(a):
     if not a.note:
         raise TodoError(f"--note TEXT is required (- reads stdin, a path that file); `{HOST.name} handoff --template` prints the sections to fill")
     _ids_exist(B, a.ids + a.next)
+    for ident in a.next:
+        if B.cards[ident].status == "waiting":
+            raise TodoError(f"{ident} is waiting for a human check and cannot be marked next")
     text = _text(a.note, "--note")
     missing = [s for s in ("Done", "State", "Next") if not re.search(rf"^## {s}", text, re.M)]
     if missing and not a.force:
@@ -1524,7 +1561,7 @@ def cmd_handoff(a):
         it = Item(B.note_path(ident), meta, text)
         it.save(NOTE_FIELDS)
     warn_clashes(book)
-    marked = sorted((c.id for c in B.cards.values() if c.next and c.open), key=lambda i: B.sort_key(B.cards[i]))
+    marked = sorted((c.id for c in B.cards.values() if B.marked_next(c)), key=lambda i: B.sort_key(B.cards[i]))
     print(f"{ident}  {meta['title']}  (pinned; `{HOST.name} next` shows it first)\nwrote {it.path}")
     if retired:
         print(f"unpinned the previous handoff: {', '.join(retired)}")
@@ -1852,6 +1889,72 @@ def new_from_file(a):
     print(f"\n{len(items)} card(s) " + ("(dry run: nothing written)" if a.dry_run else f"written to {B.root}"))
 
 
+def waiting_problems(c):
+    steps = [text for heading, text in split_sections(c.body) if heading == HUMAN_CHECK]
+    if len(steps) != 1 or not steps[0].strip():
+        yield "waiting requires exactly one nonempty ## Human check section"
+    if c.next:
+        yield "a waiting card cannot be marked next"
+    if c.done:
+        yield "a waiting card cannot have a done date"
+
+
+def _check_text(raw, option):
+    text = (_text(raw, option) or "").strip()
+    if not text:
+        raise TodoError(f"{option} is required for a human check")
+    if sum(line.lstrip().startswith("```") for line in text.splitlines()) % 2:
+        raise TodoError(f"{option}: close the code block before the end of the human check")
+    if any(name for name, _ in split_sections(text)):
+        raise TodoError(f"{option}: use ### for headings inside a human check")
+    return text
+
+
+def _finish_check(c, date):
+    """Archive the exact instructions alongside the outcome before a later attempt replaces them."""
+    problem = next(waiting_problems(c), None)
+    if problem:
+        raise TodoError(f"{c.id}: {problem}")
+    steps = c.section(HUMAN_CHECK)
+    c.body = join_sections([(n, t) for n, t in split_sections(c.body) if n != HUMAN_CHECK])
+    c.add_note(f"Human check {date}:\n\n" + textwrap.indent(steps, "> "))
+
+
+def cmd_human_check(a):
+    B = _load(a)
+    c = B.get(a.id)
+    if a.id not in B.cards:
+        raise TodoError(f"{a.id} is an annotation, expected a card")
+    date = today()
+    if hasattr(a, "steps"):
+        if not c.workable:
+            raise TodoError(f"{c.id}: only open or active cards can enter waiting")
+        steps = _check_text(a.steps, "--steps")
+        pairs = split_sections(c.body)
+        if any(n == HUMAN_CHECK for n, _ in pairs):
+            raise TodoError(f"{c.id}: rename the existing ## Human check section before requesting a check")
+        c.meta.update(status="waiting", next=False)
+        c.meta.pop("done", None)
+        index = next((i for i, (name, _) in enumerate(pairs) if name == "Notes"), len(pairs))
+        pairs.insert(index, (HUMAN_CHECK, steps))
+        c.body = join_sections(pairs)
+        c.add_note(f"Requested a human check {date}.")
+        problem = next(waiting_problems(c), None)
+        if problem:
+            raise TodoError(f"{c.id}: {problem}")
+    else:
+        if c.status != "waiting":
+            raise TodoError(f"{c.id}: reopen requires a waiting card")
+        note = _check_text(a.note, "--note")
+        _finish_check(c, date)
+        c.add_note(f"Reopened {date} after a failed check: {note}")
+        c.meta.update(status="open", next=False)
+        c.meta.pop("started", None)
+    c.save(CARD_FIELDS)
+    release(B, c.id)
+    print(f"{c.id} {c.status} {date}")
+
+
 def cmd_done(a):
     B = _load(a)
     c = B.cards.get(a.id) or B.get(a.id)
@@ -1859,7 +1962,11 @@ def cmd_done(a):
         raise TodoError(f"{a.id} is an annotation; `{HOST.name} edit {a.id} --no-pin` retires it")
     date = a.date or today()
     was_next = bool(c.next) and c.open
-    note = _text(a.note, "--note")
+    if c.status == "waiting":
+        note = _check_text(a.note, "--note")
+        _finish_check(c, date)
+    else:
+        note = _text(a.note, "--note")
     judged = judge_criteria(c, a)
     c.meta.update(status="dropped" if a.drop else "done", done=date, next=False)
     c.add_note(f"{'Dropped' if a.drop else 'Done'} {date}" + (f" (criteria: {judged})" if judged else "")
@@ -1870,7 +1977,7 @@ def cmd_done(a):
     waiting = [o for o in B.cards.values() if a.id in o.depends and o.open and not B.blocked(o)]
     if waiting:
         print("now unblocked: " + ", ".join(o.id for o in waiting))
-    if was_next and not any(o.next and o.open for o in B.cards.values()):
+    if was_next and not any(B.marked_next(o) for o in B.cards.values()):
         top = most_urgent(B)
         print(f"{c.id} was the last card marked next: `{HOST.name} next` now starts from "
               + (f"the most urgent card, {top.id}" if top else "nothing, as no open card is free to pick")
@@ -1911,6 +2018,7 @@ def cmd_edit(a):
 def _edit(B, it, a):
     """Apply the options to one card or annotation in memory; returns (its field order, what changed)."""
     is_note = it.id in B.notes
+    was_waiting = not is_note and it.status == "waiting"
     order = NOTE_FIELDS if is_note else CARD_FIELDS
     changed = []
     if a.title:
@@ -1961,7 +2069,14 @@ def _edit(B, it, a):
         it.meta[k] = [x for x in it.meta.get(k, []) if x not in vals]
         changed.append(k)
     for name, text in a.section:
-        it.set_section(name, _text(text, "--section"))
+        if was_waiting and name == HUMAN_CHECK:
+            replacement = _check_text(text, "--section")
+            old_steps = it.section(HUMAN_CHECK)
+            if old_steps and old_steps != replacement:
+                it.add_note(f"Instructions revised {today()}. Previous steps:\n\n" + textwrap.indent(old_steps, "> "))
+            it.set_section(name, replacement)
+        else:
+            it.set_section(name, _text(text, "--section"))
         changed.append(f"section {name}")
     if a.append_note:
         if is_note:
@@ -1969,6 +2084,15 @@ def _edit(B, it, a):
         else:
             it.add_note(_text(a.append_note, "--append-note"))
         changed.append("notes")
+    if not is_note:
+        if was_waiting != (it.status == "waiting") or (was_waiting and "status" in changed):
+            raise TodoError(f"{it.id}: use wait-for-check, reopen or done to change human check status")
+        if it.status == "active" and B.waiting_on(it) and "status" in changed:
+            raise TodoError(f"{it.id}: cannot claim work pending a human check")
+        if was_waiting:
+            problem = next(waiting_problems(it), None)
+            if problem:
+                raise TodoError(f"{it.id}: {problem}")
     if "decisions" in changed:
         if is_note:
             raise TodoError(f"{it.id} is an annotation: decisions is a card's field")
@@ -2361,7 +2485,7 @@ def cmd_move(a):
 def _move(a, S, T, book):
     """The rest of `move`, with T's ids open in `book` (reserved before writing the files)."""
     before_s, before_t = set(S.check()), set(T.check())
-    was_next = any(S.cards[i].next and S.cards[i].open for i in a.ids)
+    was_next = any(S.marked_next(S.cards[i]) for i in a.ids)
     old_open = {i: c.open for i, c in S.cards.items()}       # before the stubs replace the moved cards
     plan = plan_move(S, T, a.ids, a.date or today(), renumber=a.renumber, book=book)
     new_cards, new_notes = [it for _, it in plan["cards"]], [it for _, it, _ in plan["notes"]]
@@ -2408,7 +2532,7 @@ def _move(a, S, T, book):
             print(f"  {ident + ' -> ' + remap[ident]:<17} {', '.join(rs)}")
     print(f"left in {_bname(S)}: each moved card as a stub (status moved) naming its new id, so references to the old "
           "ids still lead somewhere")
-    if was_next and not any(c.next and c.open for c in S.cards.values()):
+    if was_next and not any(S.marked_next(c) for c in S.cards.values()):
         print(f"warning: no card in {_bname(S)} is marked next any more (`{HOST.name} edit ID --next` marks one)")
     if a.dry_run:
         print(f"\n{len(plan['cards'])} card(s), {len(plan['notes'])} annotation(s) (dry run: nothing written)")
@@ -2580,7 +2704,7 @@ def _Claims(B):
 
 def _live_here(B, e):
     c = B.cards.get(e.get("card"))
-    return c is not None and c.open
+    return c is not None and c.workable
 
 
 def live_claims(B):
@@ -2594,7 +2718,7 @@ def live_claims(B):
 
 def taken(B, c):
     """Whether someone is working on the card: its file says active, or a live claim on this machine does."""
-    return c.open and (c.status == "active" or any(e["card"] == c.id for e in live_claims(B)))
+    return c.workable and (c.status == "active" or any(e["card"] == c.id for e in live_claims(B)))
 
 
 def claim_desc(B, e):
@@ -2629,6 +2753,9 @@ def claim(B, card, name="", writes=None, who="", entries=None):
     """Record a claim on `card` (replacing the card's claim of the same name; writes None keeps that one's write set)
     and give its overlaps with the repository's other live claims, the card's other work packages included:
     [(their claim, their path, ours)]. `entries`: the list of a _Claims block already open."""
+    c = B.cards.get(card)
+    if c and B.pending_check(c):
+        raise TodoError(f"{card}: cannot claim work pending a human check")
     _, repo = _record(B, "claims")
     _, where = checkout_of(B)
 
@@ -3242,6 +3369,11 @@ def cmd_brief(a):
     key, owner = backlog_owner(B.root)
     extra = HOST.brief_extra(a, B, c, owner) or {}
     writes = list(dict.fromkeys(_norm_path(w, owner) for w in [*a.writes, *extra.get("writes", [])]))
+    if B.pending_check(c):
+        if writes:
+            raise TodoError(f"{c.id}: pending a human check, omit --writes for a read-only brief")
+        print(f"# Read-only brief for {c.id} (pending a human check)\n\n" + md_card(B, c))
+        return
     recs = [(B.record_path(r), "a decision record the card names") if r else
             (i, f"a decision record the card names; not found in {B.decisions_dir() or 'a [decisions] folder'}")
             for i, r in B.card_records(c)]
@@ -3722,7 +3854,7 @@ def build(prog=None):
     p.add_argument("--kind", nargs="+", metavar="K", help="only these kinds")
     p.add_argument("-n", type=int, default=1, metavar="N", help="list the top N, one line each, instead of the card")
     p.add_argument("--brief", action="store_true", help="the card's fields, first paragraph and criteria only")
-    p.add_argument("--blocked", action="store_true", help="include cards blocked by an open dependency")
+    p.add_argument("--blocked", action="store_true", help="include blocked cards for inspection (human checks still prevent claims)")
     p.add_argument("--any-kind", action="store_true", help="include kinds for a person (agent = false)")
     p.add_argument("--routine", action="store_true",
                    help="only cards marked needs = \"routine\": none that need design, none that do not say")
@@ -3750,7 +3882,7 @@ def build(prog=None):
 
     p = sub_parser("list", "one line per card (default: the open ones), by priority, then oldest first")
     p.add_argument("--all", action="store_true", help="every card, done, dropped and moved too")
-    p.add_argument("--status", choices=[*STATUSES, "any"], help="only this status (default: open and active)")
+    p.add_argument("--status", choices=[*STATUSES, "any"], help="only this status (default: open, active and waiting)")
     p.add_argument("--kind", nargs="+", metavar="K", help="only these kinds")
     p.add_argument("--max-priority", type=int, metavar="N", help="only priority N or more urgent")
     p.add_argument("--next", action="store_true", help="only cards marked do-this-next")
@@ -3796,13 +3928,23 @@ def build(prog=None):
     p.add_argument("--date", metavar="YYYY-MM-DD", help="the created date (default today)")
     p.set_defaults(func=cmd_new)
 
+    p = sub_parser("wait-for-check", "leave a built card open for a human check and release its claims")
+    p.add_argument("id", metavar="ID")
+    p.add_argument("--steps", required=True, metavar="TEXT", help="what to try and what to expect" + text_help)
+    p.set_defaults(func=cmd_human_check)
+
+    p = sub_parser("reopen", "return a waiting card to the work queue after a failed human check")
+    p.add_argument("id", metavar="ID")
+    p.add_argument("--note", required=True, metavar="TEXT", help="what failed" + text_help)
+    p.set_defaults(func=cmd_human_check)
+
     p = sub_parser("done", "close a card: status done, the date, a verdict on each criterion, how it was verified",
                    "Close a card: status done (or dropped), the date, and a line in Notes saying how it was verified. "
                    "Each acceptance criterion needs a verdict, written into the card as a task box: met (--met), not "
                    "met (--unmet), or not checked (--unchecked), the last two with why. A card with criteria and no "
                    "verdict for one of them is not closed (--drop needs none).")
     p.add_argument("id", metavar="ID")
-    p.add_argument("--note", metavar="TEXT", help="how it was verified, or what was left (appended to Notes)" + text_help)
+    p.add_argument("--note", metavar="TEXT", help="how it was verified (required for waiting cards), or what was left" + text_help)
     p.add_argument("--drop", action="store_true",
                    help="dropped (not done): it will not be done, and its criteria need no verdict")
     p.add_argument("--met", nargs="+", default=[], metavar="N",
@@ -3822,8 +3964,7 @@ def build(prog=None):
     p.add_argument("--title")
     p.add_argument("--priority", type=int, metavar="N")
     p.add_argument("--status", choices=STATUSES,
-                   help="active: someone is working on it (also recorded as a claim on this machine); open gives "
-                        "it back")
+                   help="active claims the card, open gives it back. For waiting use wait-for-check, reopen or done")
     p.add_argument("--next", action=argparse.BooleanOptionalAction, default=None, help="mark (or --no-next unmark)")
     p.add_argument("--pin", action=argparse.BooleanOptionalAction, default=None, help="annotations: pin or unpin")
     p.add_argument("--set", action="append", default=[], metavar="KEY=VALUE",
