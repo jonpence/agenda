@@ -99,6 +99,50 @@ settled = "Settled by"         # the words that begin the last sentence of a lin
 `agenda init --kind T="engineering" --user-kind U` writes it. Kinds belong to the backlog, not the tool: a repository uses
 its own scheme. Files are plain text, so they read in an editor and diff in git; nothing else holds state.
 
+### Publication checks
+
+To opt in, add a table to the backlog's `todo.toml`. Leave it out to keep the default behaviour.
+
+```toml
+[publication]
+scope = "agenda"
+```
+
+Pick a public scope of 1 to 64 lowercase letters, digits, hyphens or underscores, starting with a
+letter or digit. Backlogs with the same scope use the same local terms, including across worktrees
+and clones on this machine. Give unrelated backlogs distinct scopes.
+
+The shared rules flag email addresses with a dotted domain and absolute paths such as Unix paths,
+drive paths and network shares. Relative filenames and ordinary web URLs are fine. For private names,
+create `publication/agenda.toml` inside your Agenda state directory, replacing `agenda` with the scope.
+That directory is `AGENDA_HOME` when set, otherwise `%LOCALAPPDATA%\agenda` or `~/.local/share/agenda`.
+Keep it outside the checkout. The file has one key, `terms`, an array of nonempty strings.
+Start with `terms = []` and add quoted names locally. Each term matches a literal substring on one
+line, ignoring case. A missing file leaves just the shared rules active. A malformed file stops the
+check. Each contributor needs their own list.
+
+Agenda checks the complete proposed Markdown, including front matter, notes, verdicts, annotations
+and review events. Creation previews use the same checks. A rejected batch writes no records and
+reserves no numbers. With the policy enabled, `edit --editor` opens a temporary draft and discards it
+on rejection. For direct edits, run `agenda check`. Fix reported publication problems first and run
+it again for structural validation. A diagnostic like `T-3.md:18: local term` points to the line
+without printing its contents.
+
+#### Before committing
+
+Run `agenda check --staged --dir todo` from the repository root. It checks publication only, using
+all indexed cards, annotations and review events and the indexed settings, even if the working files
+differ. It fails if the staged policy is missing. For another backlog, change the directory.
+
+The [sample pre-commit hook](../hooks/pre-commit) runs that command. To opt in locally, copy it to
+the hooks directory reported by `git rev-parse --git-path hooks` as `pre-commit` and make it executable
+on Unix. If you already use a hook, add the command to it and propagate failure. Ensure `agenda` is
+on Git's PATH. To stop checking, remove just the hook or command you added.
+
+These checks catch common mistakes. They cannot identify unknown project names or every spelling of
+a path or address. Review the staged diff before publishing. The hook can be skipped, and the checks
+do not inspect other files, Git history, commit messages, local mail or shell history.
+
 ## 3. A card
 
 Markdown with TOML front matter between `+++` lines:

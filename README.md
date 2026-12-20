@@ -414,9 +414,13 @@ It is advisory and needs git. Editing the card, even to note that it is still ri
 
 ## 5. Configuration
 
-`todo/todo.toml` holds the backlog's name, its priorities and its kinds (the id prefixes), plus two optional
-tables: `[brief]` names the agent brief file that `agenda brief` appends, and `[decisions]` says where the
-decision records are. `agenda init` writes the file.
+`todo/todo.toml` holds the backlog's name, its priorities and its kinds (the id prefixes), plus optional
+tables for the agent brief, decision records and publication checks. `agenda init` writes the file.
+
+This project's [backlog](todo/) enables **publication checks**. Agenda checks cards, annotations and
+review events for email addresses, absolute paths and any terms you keep in a private list.
+Run `agenda check` after editing by hand. To check the Git index before committing, see
+[publication rules and the optional hook](docs/TASKS.md#publication-checks).
 
 | Environment variable | What it sets |
 |---|---|

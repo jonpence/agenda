@@ -297,7 +297,7 @@ def _available(root, ident):
     _require(not any(existing), f"duplicate review id {ident}")
 
 
-def append(root, card, events, kind, fields, body):
+def append(root, card, events, kind, fields, body, policy=None):
     """Resolve references before publishing. Never update a file already in the history."""
     event = dict(fields)
     ident = event.pop("event", uuid4().hex)
@@ -312,9 +312,11 @@ def append(root, card, events, kind, fields, body):
         _require(parent == event["base"], "--base must be the integration commit's first parent")
     _available(root, ident)
     folder = Path(root, "reviews", card)
-    folder.mkdir(parents=True, exist_ok=True)
     fields = "\n".join(f"{k} = {json.dumps(v, ensure_ascii=False)}" for k, v in event.items() if k != "body")
     text = f"+++\n{fields}\n+++\n\n{event['body']}\n"
+    if policy:
+        policy.require(card + ".md", text)
+    folder.mkdir(parents=True, exist_ok=True)
     _require(state.publish(folder / f"{ident}.md", lambda f: f.write(text)), f"duplicate event {ident}")
     return event
 
@@ -330,12 +332,11 @@ def plan_copy(source, destination, pairs):
         for e in events:
             _available(destination, e["id"])
             name = e["id"] + ".md"
-            copies.append((Path(source, "reviews", old, name), target / name))
+            copies.append((Path(source, "reviews", old, name).read_text(encoding="utf8"), target / name))
     return copies
 
 
 def copy_events(copies):
-    for source, target in copies:
+    for text, target in copies:
         target.parent.mkdir(parents=True, exist_ok=True)
-        text = source.read_text(encoding="utf8")
         _require(state.publish(target, lambda f, content=text: f.write(content)), f"review already exists: {target}")

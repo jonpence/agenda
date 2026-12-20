@@ -11,3 +11,6 @@ default_priority = 3
 
 [kinds]                    # the id prefixes; agent = false: `agenda pick` never offers them
 T = { name = "engineering" }
+
+[publication]
+scope = "agenda"

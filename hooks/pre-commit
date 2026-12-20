@@ -1,0 +1,2 @@
+#!/bin/sh
+exec agenda check --staged --dir todo

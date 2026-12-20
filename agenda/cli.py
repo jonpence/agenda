@@ -18,12 +18,13 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import textwrap
 import time
 import tomllib
 from contextlib import contextmanager, nullcontext
 
-from . import reviews, state
+from . import publication, reviews, state
 
 FENCE = "+++"
 SETTINGS = "todo.toml"
@@ -415,13 +416,18 @@ class Item:
             raise TodoError(f"{path}: front matter: {e}") from None
         return cls(path, meta, text[end + len(FENCE) + 2:].strip("\n"))
 
-    def save(self, order):
+    def render(self, order):
         keys = [k for k in order if k in self.meta and self.meta[k] not in (None, "")
                 and not (k in OMIT_EMPTY and self.meta[k] == [])]
         keys += sorted(k for k in self.meta if k not in order)
         text = FENCE + "\n" + "".join(f"{k} = {_val(self.meta[k])}\n" for k in keys) + FENCE + "\n"
         if self.body.strip():
             text += "\n" + self.body.strip("\n") + "\n"
+        return text
+
+    def save(self, order, text=None):
+        if text is None:
+            text = self.render(order)
         os.makedirs(os.path.dirname(self.path), exist_ok=True)
         with open(self.path, "w", encoding="utf-8", newline="\n") as f:
             f.write(text)
@@ -530,6 +536,26 @@ class Record:
 
 # --- the backlog ----------------------------------------------------------------------------------------------------
 
+def prepare(changes):
+    """Validate every final record before reserving IDs, printing previews or writing files."""
+    prepared = []
+    for backlog, item, order in changes:
+        text = item.render(order)
+        if backlog.policy:
+            backlog.policy.require(os.path.basename(item.path), text)
+        prepared.append((item, order, text))
+    return prepared
+
+
+def publish(changes, book=None, dry_run=False):
+    prepared = prepare(changes)
+    if not dry_run:
+        if book:
+            book.reserve()
+        for item, order, text in prepared:
+            item.save(order, text)
+
+
 class Backlog:
     def __init__(self, root):
         self.root = os.path.abspath(root)
@@ -541,6 +567,7 @@ class Backlog:
             raise TodoError(f"no backlog at {self.root} (no {SETTINGS}): `{HOST.prog} init` makes one") from None
         except tomllib.TOMLDecodeError as e:
             raise TodoError(f"{path}: {e}") from None
+        self.policy = publication.load(s, HOST.state_dir()) if "publication" in s else None
         self.name = s.get("name", "")
         self.kinds = {k: (v if isinstance(v, dict) else {"name": str(v)}) for k, v in s.get("kinds", {}).items()}
         self.priorities = {int(k): v for k, v in s.get("priorities", {}).items()} or dict(DEFAULT_PRIORITIES)
@@ -596,6 +623,8 @@ class Backlog:
         for k, v in self.kinds.items():
             fields = ", ".join(f"{kk} = {_val(vv)}" for kk, vv in v.items())
             lines.append(f"{k} = {{ {fields} }}")
+        if self.policy:
+            lines += ["", "[publication]", f"scope = {_val(self.policy.scope)}"]
         if self.brief_file:
             lines += ["", f"[brief]                    # `{HOST.name} brief`: the agent brief it appends, relative to "
                       "the folder above the backlog", f"file = {_val(self.brief_file)}"]
@@ -1257,6 +1286,7 @@ def md_record(B, ident, rec, level, count=None, still=False):
 
 def _load(a):
     B = Backlog(find_root(a.dir))
+    a.policy = B.policy
     P.ids = set(B.cards) | set(B.notes)
     return B
 
@@ -1547,24 +1577,24 @@ def cmd_handoff(a):
                         "write it anyway)")
     with IdBook(B) as book:
         ident = book.next_note()
-        book.reserve()
+        changes = []
         retired = []
         for n in B.notes.values():
             if n.handoff and n.pinned:
                 n.meta["pinned"] = False
-                n.save(NOTE_FIELDS)
+                changes.append((B, n, NOTE_FIELDS))
                 retired.append(n.id)
         if a.next:
             for c in B.cards.values():
                 want = c.id in a.next
                 if bool(c.next) != want:
                     c.meta["next"] = want
-                    c.save(CARD_FIELDS)
+                    changes.append((B, c, CARD_FIELDS))
         meta = {"id": ident, "title": a.title or f"Handoff {a.date or today()}", "created": a.date or today(),
                 "author": a.author or "", "cards": list(dict.fromkeys(a.ids + a.next)), "pinned": True,
                 "handoff": True}
         it = Item(B.note_path(ident), meta, text)
-        it.save(NOTE_FIELDS)
+        publish([*changes, (B, it, NOTE_FIELDS)], book)
     warn_clashes(book)
     marked = sorted((c.id for c in B.cards.values() if B.marked_next(c)), key=lambda i: B.sort_key(B.cards[i]))
     print(f"{ident}  {meta['title']}  (pinned; `{HOST.name} next` shows it first)\nwrote {it.path}")
@@ -1629,7 +1659,7 @@ def cmd_review(a):
         if a.candidate:
             raise TodoError("--candidate is for reading a review")
         body = _literal_body(a)
-        event = reviews.append(B.root, a.card, events, a.action, fields, body)
+        event = reviews.append(B.root, a.card, events, a.action, fields, body, B.policy)
         if FMT == "json":
             return print_json(event)
         print(f"{a.card} {a.action} {event['id']} recorded in reviews/{a.card}/{event['id']}.md")
@@ -1763,9 +1793,7 @@ def cmd_new(a):
     with IdBook(B, write=not a.dry_run) as book:
         ident = book.next(a.kind)
         it = _new_card(B, ident, fields)
-        if not a.dry_run:
-            book.reserve()
-            it.save(CARD_FIELDS)
+        publish([(B, it, CARD_FIELDS)], book, a.dry_run)
     warn_clashes(book)
     passed = f"\n({book.passed(ident)})" if book.passed(ident) else ""
     passed += f"\nfound while working on {', '.join(a.found)} ({found_how})" if found_how else ""
@@ -1919,10 +1947,7 @@ def new_from_file(a):
     with IdBook(B, write=not a.dry_run) as book:
         cards = parse_card_file(B, text, source, book)
         items = [(_new_card(B, ident, f), key) for ident, key, f in cards]
-        if not a.dry_run:
-            book.reserve()
-            for it, _ in items:
-                it.save(CARD_FIELDS)
+        publish([(B, it, CARD_FIELDS) for it, _ in items], book, a.dry_run)
     warn_clashes(book)
     w = max(len(k or "-") for _, k in items)
     for it, key in items:
@@ -2001,7 +2026,7 @@ def cmd_human_check(a):
         c.add_note(f"Reopened {date} after a failed check: {note}")
         c.meta.update(status="open", next=False)
         c.meta.pop("started", None)
-    c.save(CARD_FIELDS)
+    publish([(B, c, CARD_FIELDS)])
     release(B, c.id)
     print(f"{c.id} {c.status} {date}")
 
@@ -2022,7 +2047,7 @@ def cmd_done(a):
     c.meta.update(status="dropped" if a.drop else "done", done=date, next=False)
     c.add_note(f"{'Dropped' if a.drop else 'Done'} {date}" + (f" (criteria: {judged})" if judged else "")
                + (f": {note}" if note else "."))
-    c.save(CARD_FIELDS)
+    publish([(B, c, CARD_FIELDS)])
     release(B, c.id)
     print(f"{c.id} {c.meta['status']} {date}")
     waiting = [o for o in B.cards.values() if a.id in o.depends and o.open and not B.blocked(o)]
@@ -2052,12 +2077,26 @@ def cmd_edit(a):
         if len(items) > 1:
             raise TodoError("--editor opens one card at a time")
         editor = os.environ.get("VISUAL") or os.environ.get("EDITOR") or ("notepad" if os.name == "nt" else "vi")
-        return subprocess.call([*editor.split(), items[0].path])
+        item = items[0]
+        if not B.policy:
+            return subprocess.call([*editor.split(), item.path])
+        with tempfile.TemporaryDirectory() as folder:
+            name = os.path.basename(item.path)
+            draft = os.path.join(folder, name)
+            with open(item.path, encoding="utf-8") as src, open(draft, "w", encoding="utf-8") as dest:
+                dest.write(src.read())
+            rc = subprocess.call([*editor.split(), draft])
+            if not rc:
+                with open(draft, encoding="utf-8") as f:
+                    text = f.read()
+                B.policy.require(name, text)
+                item.save(None, text)
+            return rc
     if a.title and len(items) > 1:
         raise TodoError("--title names one card: give one ID")
     plans = [(it, _edit(B, it, a)) for it in items]        # every change checked before anything is written
-    for it, (order, changed) in plans:
-        it.save(order)
+    publish([(B, it, order) for it, (order, _) in plans])
+    for it, (_, changed) in plans:
         print(f"{it.id}: {', '.join(dict.fromkeys(changed))} updated ({it.path})")
     for it, _ in plans if a.status else ():
         if it.id in B.cards and a.status == "active":
@@ -2216,8 +2255,7 @@ def cmd_annotate(a):
         meta = {"id": ident, "title": a.title, "created": a.date or today(), "author": a.author or "",
                 "cards": a.ids, "pinned": a.pin}
         it = Item(B.note_path(ident), meta, text)
-        book.reserve()
-        it.save(NOTE_FIELDS)
+        publish([(B, it, NOTE_FIELDS)], book)
     warn_clashes(book)
     print(f"{ident}  {a.title}\nwrote {it.path}")
     if book.passed(ident, note=True):
@@ -2290,7 +2328,18 @@ def cmd_state(a):
 
 
 def cmd_check(a):
-    B = _load(a)
+    if a.staged:
+        if a.branches:
+            raise TodoError("--staged checks publication only and cannot be combined with --branches")
+        issues = publication.staged(find_root(a.dir, must_exist=False), HOST.state_dir())
+    else:
+        B = _load(a)
+        issues = list(B.policy.working_tree(B.root)) if B.policy else []
+    if issues:
+        print("\n".join(issues))
+        return 1
+    if a.staged:
+        return 0
     problems = B.check()
     problems.extend(reviews.problems(B.root, B.cards))
     if a.branches:
@@ -2542,6 +2591,11 @@ def _move(a, S, T, book):
     plan = plan_move(S, T, a.ids, a.date or today(), renumber=a.renumber, book=book)
     histories = reviews.plan_copy(S.root, T.root, [(old.id, new.id) for old, new in plan["cards"]])
     new_cards, new_notes = [it for _, it in plan["cards"]], [it for _, it, _ in plan["notes"]]
+    incoming = set(new_cards + new_notes)
+    prepared = prepare((T if it in incoming else S, it, order) for it, order in plan["save"])
+    if T.policy:
+        for text, target in histories:
+            T.policy.require(target.name, text)
     taken = [it.path for it in new_cards + new_notes if os.path.exists(it.path)]
     if taken:
         raise TodoError("these files are in the way (cards or notes the backlog could not read?): " + ", ".join(taken))
@@ -2594,8 +2648,8 @@ def _move(a, S, T, book):
         return
     book.reserve()
     reviews.copy_events(histories)
-    for it, order in plan["save"]:
-        it.save(order)
+    for it, order, text in prepared:
+        it.save(order, text)
     print(f"\n{len(plan['cards'])} card(s), {len(plan['notes'])} annotation(s) moved, and `{HOST.name} check` finds nothing "
           "new in either backlog. Commit each backlog in its own repository, each commit naming the other's subject.")
 
@@ -2801,7 +2855,7 @@ def mark_active(B, c):
         return False
     c.meta["status"] = "active"
     c.meta["started"] = c.started or today()
-    c.save(CARD_FIELDS)
+    publish([(B, c, CARD_FIELDS)])
     return True
 
 
@@ -3596,6 +3650,14 @@ def cmd_import(a):
     clash = [c["meta"]["id"] for c in cards if c["meta"]["id"] in B.cards]
     if clash and not a.replace:
         raise TodoError(f"already in the backlog: {', '.join(clash)} (--replace overwrites them)")
+    changes = []
+    for c in cards:
+        changes.append((B, Item(B.card_path(c["meta"]["id"]), c["meta"], c["body"]), CARD_FIELDS))
+    n0 = max([int(NOTE_RE.match(i).group(1)) for i in B.notes if NOTE_RE.match(i)], default=0)
+    for i, n in enumerate(notes, n0 + 1):
+        meta = {"id": f"N-{i}", "author": "", "cards": [], **n["meta"]}
+        changes.append((B, Item(B.note_path(f"N-{i}"), meta, n["body"]), NOTE_FIELDS))
+    prepared = prepare(changes)
     new_kinds = {k: v for k, v in kinds.items() if k not in B.kinds}
     if a.dry_run:
         for c in cards:
@@ -3606,12 +3668,8 @@ def cmd_import(a):
         return
     B.kinds.update(new_kinds)
     B.save_settings()
-    for c in cards:
-        Item(B.card_path(c["meta"]["id"]), c["meta"], c["body"]).save(CARD_FIELDS)
-    n0 = max([int(NOTE_RE.match(i).group(1)) for i in B.notes if NOTE_RE.match(i)], default=0)
-    for i, n in enumerate(notes, n0 + 1):
-        meta = {"id": f"N-{i}", "author": "", "cards": [], **n["meta"]}
-        Item(B.note_path(f"N-{i}"), meta, n["body"]).save(NOTE_FIELDS)
+    for item, order, text in prepared:
+        item.save(order, text)
     print(f"imported {len(cards)} card(s) and {len(notes)} annotation(s) into {root}"
           + (f"; new kinds {', '.join(new_kinds)}" if new_kinds else "")
           + f"\nthen: set priorities and next markers (`{HOST.name} edit ID --priority N --next`), and `{HOST.name} check`")
@@ -4138,6 +4196,7 @@ def build(prog=None):
 
     p = sub_parser("check", "validate cards, annotations and review links (exit 1 on problems)")
     p.add_argument("--branches", action="store_true", help="look for conflicting ids in worktrees and branches")
+    p.add_argument("--staged", action="store_true", help="check only publication rules on the Git index")
     p.set_defaults(func=cmd_check)
 
     p = sub_parser("state", "initialize or migrate shared Git counters and claims",
@@ -4216,8 +4275,12 @@ def main(argv=None, prog=None):
     try:
         rc = a.func(a)
         return 0 if rc is None else rc
-    except (TodoError, reviews.ReviewError, state.StateError, OSError, *HOST.errors) as e:
-        print(f"{prog}: {e}", file=sys.stderr)
+    except (TodoError, publication.PublicationError, reviews.ReviewError, state.StateError, OSError, *HOST.errors) as e:
+        policy = getattr(a, "policy", None)
+        if policy and not isinstance(e, publication.PublicationError) and policy.rule(str(e)):
+            print(f"{prog}: invalid input (details withheld by publication policy)", file=sys.stderr)
+        else:
+            print(f"{prog}: {e}", file=sys.stderr)
         return 2
 
 
