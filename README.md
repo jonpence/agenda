@@ -40,8 +40,8 @@ agenda review --help
 ```
 
 `python -m agenda` also works in the Python environment where you installed it.
-The `v0.7.0` tag predates these features. The development checkout can report
-the same version, so check the commands above before upgrading a backlog.
+Use the `v0.8.0` tag for shared counters and claims, worktree mail, human
+checks and review history. Run `agenda --version` to confirm it reports `0.8.0`.
 
 ### Upgrade an existing Git backlog
 

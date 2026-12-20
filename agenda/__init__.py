@@ -1,2 +1,2 @@
 """agenda: task cards for a repository (agenda/cli.py is the tool; docs/TASKS.md the manual)."""
-__version__ = "0.7.0"
+__version__ = "0.8.0"
