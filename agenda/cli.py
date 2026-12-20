@@ -175,6 +175,12 @@ class Host:
         base = os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), ".local", "share")
         return os.path.join(base, "agenda")
 
+    def publication_home(self):
+        """A stable default even when a sandbox redirects the local state directory."""
+        if os.environ.get("AGENDA_HOME"):
+            return self.state_dir()
+        return os.path.join(os.path.expanduser("~"), ".config", "agenda")
+
     def doc_ref(self, name, section):
         """How to read the document `name` (as a card's text names it, `GUIDE.md`) when it is one of the host's own:
         a command or a path, or None to look for the file under the owner's folder."""
@@ -567,7 +573,7 @@ class Backlog:
             raise TodoError(f"no backlog at {self.root} (no {SETTINGS}): `{HOST.prog} init` makes one") from None
         except tomllib.TOMLDecodeError as e:
             raise TodoError(f"{path}: {e}") from None
-        self.policy = publication.load(s, HOST.state_dir()) if "publication" in s else None
+        self.policy = publication.load(s, HOST.publication_home()) if "publication" in s else None
         self.name = s.get("name", "")
         self.kinds = {k: (v if isinstance(v, dict) else {"name": str(v)}) for k, v in s.get("kinds", {}).items()}
         self.priorities = {int(k): v for k, v in s.get("priorities", {}).items()} or dict(DEFAULT_PRIORITIES)
@@ -2331,7 +2337,7 @@ def cmd_check(a):
     if a.staged:
         if a.branches:
             raise TodoError("--staged checks publication only and cannot be combined with --branches")
-        issues = publication.staged(find_root(a.dir, must_exist=False), HOST.state_dir())
+        issues = publication.staged(find_root(a.dir, must_exist=False), HOST.publication_home())
     else:
         B = _load(a)
         issues = list(B.policy.working_tree(B.root)) if B.policy else []

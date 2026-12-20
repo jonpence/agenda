@@ -137,3 +137,13 @@ def test_hand_edits_checked_before_structural_diagnostics(board):
         out = run("check", *flags, rc=1)
         assert "notes/N-1.md:1: local term" in out and "reviews/T-1/test.md:1: local term" in out
         assert "FictionalWidget" not in out
+
+
+def test_default_publication_rules_survive_redirected_state(tmp_path, monkeypatch):
+    monkeypatch.delenv("AGENDA_HOME")
+    for variable in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(variable, str(tmp_path))
+    host = cli.Host()
+    for folder in ("first", "second"):
+        monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / folder))
+        assert Path(host.publication_home()) == tmp_path / ".config" / "agenda"

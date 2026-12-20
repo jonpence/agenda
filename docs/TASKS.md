@@ -114,8 +114,9 @@ and clones on this machine. Give unrelated backlogs distinct scopes.
 
 The shared rules flag email addresses with a dotted domain and absolute paths such as Unix paths,
 drive paths and network shares. Relative filenames and ordinary web URLs are fine. For private names,
-create `publication/agenda.toml` inside your Agenda state directory, replacing `agenda` with the scope.
-That directory is `AGENDA_HOME` when set, otherwise `%LOCALAPPDATA%\agenda` or `~/.local/share/agenda`.
+create `~/.config/agenda/publication/agenda.toml` and replace the final `agenda` with the scope.
+If `AGENDA_HOME` is set, use `AGENDA_HOME/publication/agenda.toml` instead. The default uses
+your home directory so a sandbox that redirects local application data still sees your rules.
 Keep it outside the checkout. The file has one key, `terms`, an array of nonempty strings.
 Start with `terms = []` and add quoted names locally. Each term matches a literal substring on one
 line, ignoring case. A missing file leaves just the shared rules active. A malformed file stops the
