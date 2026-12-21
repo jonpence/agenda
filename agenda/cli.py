@@ -3840,8 +3840,19 @@ def cmd_mail(a):
     from .mail import MailError
 
     B = _load(a)
-    box, path, key = _mailbox(B)
     action = a.action
+    if getattr(a, "office", None) is not None:
+        from . import office, office_commands
+        if getattr(a, "sender", None) is None:
+            a.sender = "main"
+        try:
+            return office_commands.run(a, B, office.connected(B, a.office))
+        except KeyboardInterrupt:
+            return 130
+    if (action in ("say", "outbox") or getattr(a, "activity", False) or getattr(a, "after", "")
+            or getattr(a, "sender", None) is not None):
+        raise TodoError("specify --office NAME for office correspondence")
+    box, path, key = _mailbox(B)
     waiting = action == "wait" or (action == "inbox" and a.wait)
     try:
         if action in ("init", "where"):
@@ -3907,6 +3918,8 @@ def _mail_commands(sub_parser):
     def command(name, description):
         parser = sub_parser(name, description, group=commands)
         parser.set_defaults(func=cmd_mail)
+        if name not in ("init", "where"):
+            parser.add_argument("--office", help="explicitly use this shared office instead of standalone mail")
         return parser
 
     command("init", "create the shared mailbox once, or show its identity")
@@ -3920,6 +3933,7 @@ def _mail_commands(sub_parser):
     reply = command("reply", "give the one final answer to a request, removing it from the pending inbox")
     reply.add_argument("id", metavar="REQUEST")
     for parser in (send, reply):
+        parser.add_argument("--from", dest="sender", help="office source inbox (default main)")
         parser.add_argument("--who", help="optional author credit, independent of delivery")
         body = parser.add_mutually_exclusive_group(required=True)
         body.add_argument("--body", metavar="TEXT", help="literal message or - for stdin")
@@ -3931,7 +3945,11 @@ def _mail_commands(sub_parser):
                    help="skip a pending request matching this inbox and card filter (repeatable)")
     p.add_argument("--wait", action="store_true", help="wait until a matching request arrives")
     p.add_argument("--timeout", type=_seconds, metavar="SECONDS", help="limit --wait to this many seconds (timeout exits 1)")
+    p = command("outbox", "list requests sent from a local office inbox")
+    p.add_argument("address", nargs="?", metavar="INBOX")
+    p.add_argument("--card")
     p = command("wait", "wait for the answer to one request, even when already answered")
+    p.set_defaults(activity=False, after="")
     p.add_argument("id", metavar="REQUEST")
     p.add_argument("--timeout", type=_seconds, metavar="SECONDS", help="exit 1 after this long (default: wait indefinitely)")
     command("thread", "read all questions and answers in one thread").add_argument("id", metavar="MESSAGE")
