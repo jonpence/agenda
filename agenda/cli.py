@@ -35,14 +35,14 @@ OMIT_EMPTY = ("decisions", "found")   # written only when not empty, so cards fr
 # found: the cards whose work turned this one up (`new` fills it in when the card worked on here is plain: the one
 # active in this checkout, or the one the branch is named for). Read both ways, as relates is.
 # A card's short name, shown beside its id: two to four words of lower-case letters and digits joined by hyphens
-# (known-ways). Optional, and never what anything refers to a card by: ids are, and the file is named by the id.
+# (export-csv). Optional, and never what anything refers to a card by: ids are, and the file is named by the id.
 NAME_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+){1,3}")
-NAME_FORM = "two to four words of a-z and 0-9 joined by hyphens, as in known-ways"
+NAME_FORM = "two to four words of a-z and 0-9 joined by hyphens, as in export-csv"
 # What a card needs of whoever does it. routine: it follows what is there and its criteria can be checked.
 # design: it has a choice in it that is not settled. Unset says nothing, and `pick --routine` leaves it out.
 NEEDS = ("routine", "design")
 # Decision records (todo.toml [decisions]): Markdown files in a folder, each named by an id of digits and a hyphen
-# (0039-a-posting-carries-directions.md). Its title is its first `# ` heading less a leading `0039: `; the section
+# (0039-csv-files-use-utf-8.md). Its title is its first `# ` heading less a leading `0039: `; the section
 # headed `unsettled` (default "Not settled") says what it left open. A card names records in its field `decisions`.
 # A line of that section whose last sentence begins with `settled` (default "Settled by") has since been settled.
 RECORD_RE = re.compile(r"^(\d+)-.*\.md$")
@@ -500,7 +500,7 @@ def is_settled(item, settled=SETTLED):
     ("... its own card. Settled by record 0036."). One that says so of a part only, in the middle of a sentence,
     is still open."""
     flat = re.sub(r"^([-*+]|\d+[.)])\s+", "", " ".join(item.split()))
-    last = re.split(r"(?<=[.!?])[\"'*_`)\]]*\s+", flat)[-1].lstrip("*_`")        # "**Who posts.** Settled by ..."
+    last = re.split(r"(?<=[.!?])[\"'*_`)\]]*\s+", flat)[-1].lstrip("*_`")        # "**Who exports.** Settled by ..."
     return last.casefold().startswith(settled.casefold())
 
 
@@ -1015,7 +1015,7 @@ def _marks(B, c):
 
 
 def id_label(c):
-    """The id, and the card's name beside it when it has one: `T-71 known-ways`."""
+    """The id, and the card's name beside it when it has one: `T-12 export-csv`."""
     return f"{c.id} {c.name}" if c.name else c.id
 
 
@@ -1776,7 +1776,7 @@ _BRANCH_ID = re.compile(r"(?<![A-Za-z0-9])([A-Za-z]+)-(\d+)(?![0-9])")
 def worked_on_here(B):
     """(id, how) of the card the work in this checkout is on, when that is plain: the one card active in this
     checkout (its file says so, or a claim made here), else the first card whose id the branch's name holds
-    (claude/t-142-next-load: T-142). None when neither says."""
+    (feature/t-12-export-csv: T-12). None when neither says."""
     where = checkout_of(B)[1]
     active = [c for c in B.cards.values() if c.open and (c.status == "active" or any(
         e["card"] == c.id and _same(e.get("where") or "", where) for e in live_claims(B)))]
@@ -4138,7 +4138,7 @@ def build(prog=None):
     p.add_argument("--dry-run", action="store_true", help="print what would be written (ids included); write nothing")
     p.add_argument("--priority", type=int, metavar="N", help="1 (now) to 5 (someday); default todo.toml default_priority")
     p.add_argument("--name", default="", help="a short name shown beside the id: two to four words of a-z and 0-9 "
-                   "joined by hyphens (known-ways)")
+                   "joined by hyphens (export-csv)")
     p.add_argument("--size", default="", help="S, M, L, S-M, ... (how much work)")
     p.add_argument("--needs", default="", choices=NEEDS,
                    help="routine: follows what is there, criteria that can be checked; design: a choice not settled")

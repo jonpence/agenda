@@ -72,51 +72,51 @@ def test_needs_says_what_a_card_asks_of_whoever_does_it(backlog, capsys):
 
 def test_a_name_is_shown_beside_the_id(backlog, capsys):
     d = backlog
-    run(capsys, "new", "--dir", d, "T", "pawns find ways by what they know", "--priority", "1", "--name", "known-ways",
+    run(capsys, "new", "--dir", d, "T", "export rows as CSV with headers", "--priority", "1", "--name", "export-csv",
         "--date", "2026-01-01")
     run(capsys, "new", "--dir", d, "T", "no name here", "--priority", "2", "--date", "2026-01-02")
     run(capsys, "new", "--dir", d, "T", "a third", "--priority", "3", "--name", "pass-2", "--relates", "T-1",
         "--date", "2026-01-03")
     cards = T.Backlog(d).cards
-    assert [cards[i].name for i in ("T-1", "T-2", "T-3")] == ["known-ways", "", "pass-2"]
-    assert 'name = "known-ways"' in open(cards["T-1"].path, encoding="utf-8").read()
+    assert [cards[i].name for i in ("T-1", "T-2", "T-3")] == ["export-csv", "", "pass-2"]
+    assert 'name = "export-csv"' in open(cards["T-1"].path, encoding="utf-8").read()
     assert "name" not in cards["T-2"].meta                                    # unset is not written
     assert os.path.basename(cards["T-1"].path) == "T-1.md"                    # never in the file's name
 
     # list: the id column widens to the longest id and name, and every column after it stays lined up
     rc, out = run(capsys, "list", "--dir", d)
     lines = out.splitlines()
-    assert lines[1].startswith("T-1 known-ways    P1  2026-01-01")
+    assert lines[1].startswith("T-1 export-csv    P1  2026-01-01")
     assert lines[2].startswith("T-2            ") and lines[3].startswith("T-3 pass-2     ")
     assert len({ln.index("P", 4) for ln in lines[1:4]}) == 1 and lines[0].index("P") == lines[1].index("P1")
     rc, out = run(capsys, "pick", "--dir", d, "-n", "3")
-    assert [ln[:15] for ln in out.splitlines()[:3]] == ["T-1 known-ways ", "T-2            ", "T-3 pass-2     "]
+    assert [ln[:15] for ln in out.splitlines()[:3]] == ["T-1 export-csv ", "T-2            ", "T-3 pass-2     "]
 
     # pick, next and show print it beside the id; the JSON has the field
     rc, out = run(capsys, "pick", "--dir", d)
-    assert out.startswith("T-1 known-ways  pawns find ways") and "  T-3 pass-2  " in out
+    assert out.startswith("T-1 export-csv  export rows as CSV") and "  T-3 pass-2  " in out
     rc, out = run(capsys, "edit", "--dir", d, "T-1", "--next")
     rc, out = run(capsys, "next", "--dir", d)
-    assert "\nT-1 known-ways  pawns find ways" in out
+    assert "\nT-1 export-csv  export rows as CSV" in out
     rc, out = run(capsys, "show", "--dir", d, "T-3")
-    assert out.startswith("T-3 pass-2  a third") and "  T-1 known-ways *" in out          # related cards too
+    assert out.startswith("T-3 pass-2  a third") and "  T-1 export-csv *" in out          # related cards too
     rc, out = run(capsys, "show", "--dir", d, "T-2")
     assert out.startswith("T-2  no name here")                                           # as before
     rc, out = run(capsys, "show", "--dir", d, "T-1", "--format", "json")
-    assert json.loads(out)[0]["name"] == "known-ways"
+    assert json.loads(out)[0]["name"] == "export-csv"
     rc, out = run(capsys, "show", "--dir", d, "T-1", "--format", "markdown")
-    assert out.startswith("### T-1 known-ways: pawns find ways")
+    assert out.startswith("### T-1 export-csv: export rows as CSV")
 
     # ids stay what cards are referred to by: a name is not an id
-    assert T.main(["show", "--dir", d, "known-ways"]) == 2
+    assert T.main(["show", "--dir", d, "export-csv"]) == 2
     capsys.readouterr()
     assert run(capsys, "check", "--dir", d)[0] == 0
 
     # new refuses a name of the wrong form, and one an open card has
-    for bad in ("Known-Ways", "known", "a-b-c-d-e", "known_ways", "known--ways", "known-ways-"):
+    for bad in ("Export-Csv", "export", "a-b-c-d-e", "export_csv", "export--csv", "export-csv-"):
         assert T.main(["new", "--dir", d, "T", "x", "--name", bad]) == 2
         assert "is not two to four words" in capsys.readouterr().err
-    assert T.main(["new", "--dir", d, "T", "x", "--name", "known-ways"]) == 2
+    assert T.main(["new", "--dir", d, "T", "x", "--name", "export-csv"]) == 2
     assert "is open card T-1's" in capsys.readouterr().err
     assert sorted(T.Backlog(d).cards) == ["T-1", "T-2", "T-3"]
 
@@ -126,9 +126,9 @@ def test_a_name_is_shown_beside_the_id(backlog, capsys):
     run(capsys, "edit", "--dir", d, "T-2", "--set", "name=Bad Name")
     rc, out = run(capsys, "check", "--dir", d)
     assert rc == 1 and "T-2.md: name 'Bad Name' is not two to four words" in out
-    run(capsys, "edit", "--dir", d, "T-2", "--set", "name=known-ways")
+    run(capsys, "edit", "--dir", d, "T-2", "--set", "name=export-csv")
     rc, out = run(capsys, "check", "--dir", d)
-    assert rc == 1 and "name 'known-ways' is had by 2 open cards: T-1, T-2" in out
+    assert rc == 1 and "name 'export-csv' is had by 2 open cards: T-1, T-2" in out
     run(capsys, "done", "--dir", d, "T-1", "--note", "x")          # a closed card's name is free to take again
     assert run(capsys, "check", "--dir", d)[0] == 0
     run(capsys, "edit", "--dir", d, "T-2", "T-3", "--set", "name=")
@@ -1130,19 +1130,19 @@ def test_work_packages_of_one_card_are_compared_and_finished(backlog, capsys):
 # --- decision records: todo.toml [decisions], a card's decisions, show, check, list --decision, decisions, brief, move
 
 RECORDS = {
-    "0039-the-board-gives-directions.md": textwrap.dedent("""\
-        # 0039: The board gives directions
+    "0039-csv-files-use-utf-8.md": textwrap.dedent("""\
+        # 0039: CSV files use UTF-8
 
         Date: 2026-12-12.
 
         ## Decision
 
-        A posting carries directions.
+        Encode exported rows as UTF-8.
 
         ## Not settled
 
-        - the numbers: how long a moment is
-        - which notice is read first
+        - the numbers: maximum rows per file
+        - which column comes first
 
         ### A detail under it
 
@@ -1156,7 +1156,7 @@ RECORDS = {
 
         After the section: not part of it.
         """),
-    "0043-work-has-one-front-door.md": "# 0043: Work has one front door\n\n## Decision\n\nOne door.\n",
+    "0043-exports-use-a-queue.md": "# 0043: Exports use a queue\n\n## Decision\n\nQueue each export.\n",
     "0044-nothing-open.md": "# A title without its number\n\n## Not settled\n\n## Consequences\n\nNone.\n",
     "README.md": "# Decision records\n\nOne file per decision.\n",
     "template-0001.md": "# not a record: its name does not begin with an id\n",
@@ -1182,7 +1182,7 @@ def decided(backlog, capsys):
     d = backlog
     _records(os.path.join(os.path.dirname(d), "docs", "decisions"))
     _decisions_table(d)
-    run(capsys, "new", "--dir", d, "T", "build the board", "--decisions", "0039,0043", "--date", "2026-01-01")
+    run(capsys, "new", "--dir", d, "T", "build the CSV exporter", "--decisions", "0039,0043", "--date", "2026-01-01")
     run(capsys, "new", "--dir", d, "T", "names none", "--date", "2026-01-02")
     run(capsys, "new", "--dir", d, "T", "done long ago", "--decisions", "0039", "--date", "2026-01-03")
     run(capsys, "done", "--dir", d, "T-3", "--note", "x")
@@ -1193,11 +1193,11 @@ def test_a_record_is_read_for_its_id_title_and_what_it_left_open(decided):
     recs = T.Backlog(decided).records()
     assert sorted(recs) == ["0039", "0043", "0044"]                         # the README and the template are not
     r = recs["0039"]
-    assert r.title == "The board gives directions"                          # "0039: " taken off
-    assert r.unsettled == ("- the numbers: how long a moment is\n- which notice is read first\n\n"
+    assert r.title == "CSV files use UTF-8"                          # "0039: " taken off
+    assert r.unsettled == ("- the numbers: maximum rows per file\n- which column comes first\n\n"
                            "### A detail under it\n\nstill part of what is open\n\n```\n## not a heading: inside a "
                            "fence\n```")                                     # to the next ## heading, trimmed
-    assert recs["0043"].unsettled is None and recs["0043"].title == "Work has one front door"
+    assert recs["0043"].unsettled is None and recs["0043"].title == "Exports use a queue"
     assert recs["0044"].unsettled == "" and recs["0044"].title == "A title without its number"
 
 
@@ -1258,11 +1258,11 @@ def test_show_prints_each_record_with_what_it_left_open(decided, capsys):
     assert "decisions: 0039, 0043" in out
     block = out.split("decision records:\n")[1]
     assert block == textwrap.dedent("""\
-        ..0039  The board gives directions
-                docs/decisions/0039-the-board-gives-directions.md
+        ..0039  CSV files use UTF-8
+                docs/decisions/0039-csv-files-use-utf-8.md
                 not settled:
-                  - the numbers: how long a moment is
-                  - which notice is read first
+                  - the numbers: maximum rows per file
+                  - which column comes first
 
                   ### A detail under it
 
@@ -1271,8 +1271,8 @@ def test_show_prints_each_record_with_what_it_left_open(decided, capsys):
                   ```
                   ## not a heading: inside a fence
                   ```
-          0043  Work has one front door
-                docs/decisions/0043-work-has-one-front-door.md
+          0043  Exports use a queue
+                docs/decisions/0043-exports-use-a-queue.md
                 not settled: (not written: the record has no "Not settled" section)
         """).replace("..", "  ", 1)
     assert run(capsys, "show", "--dir", d, "T-1", "--format", "wide")[1] == out
@@ -1284,16 +1284,16 @@ def test_show_prints_each_record_with_what_it_left_open(decided, capsys):
 
     md = run(capsys, "show", "--dir", d, "T-1", "--format", "markdown")[1]
     assert "- decisions: 0039, 0043" in md
-    assert ("#### Decision records\n\n##### 0039: The board gives directions\n\n"
-            "`docs/decisions/0039-the-board-gives-directions.md`. Not settled:\n\n- the numbers") in md
-    assert "######" in md and "##### 0043: Work has one front door" in md            # its own heading nested
+    assert ("#### Decision records\n\n##### 0039: CSV files use UTF-8\n\n"
+            "`docs/decisions/0039-csv-files-use-utf-8.md`. Not settled:\n\n- the numbers") in md
+    assert "######" in md and "##### 0043: Exports use a queue" in md            # its own heading nested
     assert 'Not settled: (not written: the record has no "Not settled" section)' in md
 
     js = json.loads(run(capsys, "show", "--dir", d, "T-1", "--format", "json")[1])[0]
     assert js["decisions"] == ["0039", "0043"]
     r39, r43 = js["records"]
     assert r39["id"] == "0039" and r39["found"] and r39["unsettled"].startswith("- the numbers")
-    assert r39["path"].endswith("0039-the-board-gives-directions.md") and os.path.isabs(r39["path"])
+    assert r39["path"].endswith("0039-csv-files-use-utf-8.md") and os.path.isabs(r39["path"])
     assert r43["unsettled"] is None
     assert json.loads(run(capsys, "show", "--dir", d, "T-2", "--format", "json")[1])[0]["records"][0]["unsettled"] == ""
 
@@ -1303,14 +1303,14 @@ def test_check_fails_for_a_record_that_is_not_there(decided, capsys):
     rc, out = run(capsys, "check", "--dir", d)
     assert rc == 0                                                           # 0044, named by no card, is fine
     folder = os.path.join(os.path.dirname(d), "docs", "decisions")
-    os.remove(os.path.join(folder, "0043-work-has-one-front-door.md"))
+    os.remove(os.path.join(folder, "0043-exports-use-a-queue.md"))
     rc, out = run(capsys, "check", "--dir", d)
     assert rc == 1 and "T-1.md: decisions names 0043, which is not a record in" in out
     out = run(capsys, "show", "--dir", d, "T-1")[1]
     assert "  0043  (no such record in" in out                              # show says so too
     _records(folder, {"0039-a-second-one.md": "# 0039: Twice\n"})
     rc, out = run(capsys, "check", "--dir", d)
-    assert "decision records 0039-a-second-one.md and 0039-the-board-gives-directions.md have one id, 0039" in out
+    assert "decision records 0039-a-second-one.md and 0039-csv-files-use-utf-8.md have one id, 0039" in out
     with open(os.path.join(d, "T-2.md"), encoding="utf-8") as f:
         text = f.read()
     with open(os.path.join(d, "T-2.md"), "w", encoding="utf-8") as f:
@@ -1377,9 +1377,9 @@ def test_list_by_decision_and_every_record_from_its_side(decided, capsys):
     rc, out = run(capsys, "decisions", "--dir", d)
     assert rc == 0
     lines = out.splitlines()
-    assert lines[0] == "  0039    1 open card(s)  The board gives directions"           # T-3 is done: not counted
-    assert " " * 28 + "- which notice is read first" in lines
-    assert "  0043    1 open card(s)  Work has one front door" in lines
+    assert lines[0] == "  0039    1 open card(s)  CSV files use UTF-8"           # T-3 is done: not counted
+    assert " " * 28 + "- which column comes first" in lines
+    assert "  0043    1 open card(s)  Exports use a queue" in lines
     assert "  0044    0 open card(s)  A title without its number" in lines              # named by none: listed
     assert " " * 26 + 'not settled: (not written: the record has no "Not settled" section)' in lines
     assert " " * 26 + "not settled: (nothing was left open)" in lines
@@ -1391,20 +1391,20 @@ def test_list_by_decision_and_every_record_from_its_side(decided, capsys):
                                                                           ("0043", ["T-1"], True),
                                                                           ("0044", [], False)]
     md = run(capsys, "decisions", "--dir", d, "--open", "--format", "markdown")[1]
-    assert md.startswith("### 0039: The board gives directions\n\n`docs/decisions/0039-the-board-gives-directions.md`; "
+    assert md.startswith("### 0039: CSV files use UTF-8\n\n`docs/decisions/0039-csv-files-use-utf-8.md`; "
                          "1 open card(s) name it. Not settled:\n\n- the numbers")
 
 
 def test_brief_lists_the_records_to_read(decided, capsys):
     d = decided
     run(capsys, "edit", "--dir", d, "T-1", "--section", "Description",
-        "As 0039-the-board-gives-directions.md says, and PLAN.md.")
+        "As 0039-csv-files-use-utf-8.md says, and PLAN.md.")
     rc, out = run(capsys, "brief", "--dir", d, "T-1", "--no-record")
     read = out.split("## Read first")[1].split("## The card")[0]
-    assert ("- `docs/decisions/0039-the-board-gives-directions.md` (a decision record the card names)\n"
-            "- `docs/decisions/0043-work-has-one-front-door.md` (a decision record the card names)\n") in read
+    assert ("- `docs/decisions/0039-csv-files-use-utf-8.md` (a decision record the card names)\n"
+            "- `docs/decisions/0043-exports-use-a-queue.md` (a decision record the card names)\n") in read
     assert read.count("0039") == 1                                          # named in the text too: listed once
-    assert "which notice is read first" in out.split("## The card")[1]      # the card's own block has the text
+    assert "which column comes first" in out.split("## The card")[1]      # the card's own block has the text
 
 
 def test_move_keeps_records_both_backlogs_read_and_notes_the_others(decided, tmp_path, capsys):
@@ -1431,7 +1431,7 @@ def test_move_keeps_records_both_backlogs_read_and_notes_the_others(decided, tmp
     moved = T.Backlog(other).cards["T-4"]
     assert moved.decisions == [] and "\ndecisions = " not in open(moved.path, encoding="utf-8").read()
     assert ("The decision records it named are " in moved.section("Notes")
-            and "0039 (The board gives directions, docs/decisions/0039-the-board-gives-directions.md)" in moved.section("Notes"))
+            and "0039 (CSV files use UTF-8, docs/decisions/0039-csv-files-use-utf-8.md)" in moved.section("Notes"))
     rc, out = run(capsys, "move", "--dir", d, "T-5", "--to", plain)
     assert rc == 0 and "warning: decision records" in out
     for b in (d, same, other, plain):
@@ -1446,10 +1446,10 @@ def test_a_record_that_says_nothing_in_a_word_left_nothing_open(tmp_path, body, 
     assert T.Record.load(str(p), "0001").unsettled == left
 
 
-SETTLED_BODY = ("- piles are wanted later and are their own card (T-85).\n  Settled by record 0036.\n"
-                "- the numbers. How much asking a tick: settled by card T-131.\n"
-                "- **who posts.** Settled by card D-5: the overseer goes by the board (record 0038).\n"
-                "- which is first. Settled by record 0040. But not for orders.\n\n"
+SETTLED_BODY = ("- Compressed exports have their own card (T-8).\n  Settled by record 0036.\n"
+                "- File limits. Rows per file: settled by card T-9.\n"
+                "- **Who exports.** Settled by card D-5: only editors can export (record 0038).\n"
+                "- Column order. Settled by record 0040. But not for custom columns.\n\n"
                 "A paragraph in no item. Settled by record 0041.\n\nAnother, still open.")
 
 
@@ -1459,8 +1459,8 @@ def test_a_line_whose_last_sentence_says_what_settled_it_is_not_still_open(tmp_p
     r = T.Record.load(str(p), "0001")
     assert r.unsettled == SETTLED_BODY                                       # what the record says is not changed
     assert r.closed == 3
-    assert r.open == ("- the numbers. How much asking a tick: settled by card T-131.\n"      # a part only: open
-                      "- which is first. Settled by record 0040. But not for orders.\n\n"    # not its last sentence
+    assert r.open == ("- File limits. Rows per file: settled by card T-9.\n"      # a part only: open
+                      "- Column order. Settled by record 0040. But not for custom columns.\n\n"    # not its last sentence
                       "Another, still open.")
     assert T.Record.load(str(p), "0001", settled="Decided in").closed == 0   # the words are the backlog's to name
     p.write_text("# 0001: A record\n\n## Not settled\n\n- one. Settled by card T-1.\n", encoding="utf-8")

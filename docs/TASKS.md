@@ -196,12 +196,12 @@ a large one can be plain work. `routine` is work that follows what is there and 
 not say: it is for an agent that should not be making the choices.
 
 `name` is a short handle for a card, since a bare id says nothing of what the card is and a title is a whole
-sentence: two to four words of lower-case letters and digits joined by single hyphens (`known-ways`, `pass-2`).
+sentence: two to four words of lower-case letters and digits joined by single hyphens (`export-csv`, `pass-2`).
 It is optional; a card without one is shown as it always was. `list`, `pick`, `next` and `show` print it beside the
 id (`T-3 config-parser`), widening the id column to fit, and `--format json` has it as the field `name` (`""` when
 unset). It is only for reading: `depends`, `relates`, commits and every command still name a card by its id, the
 file is still named by the id, and a card is not looked up by its name. Give it with `new --name` (or `name` in a
-`--from-file` card), and set, change or clear it with `edit ID --set name=known-ways` (`--set name=` clears it).
+`--from-file` card), and set, change or clear it with `edit ID --set name=export-csv` (`--set name=` clears it).
 `new` refuses a name of the wrong form or one an open card has; `check` reports both, whatever wrote the card. A
 closed card's name may be given again.
 
@@ -209,7 +209,7 @@ closed card's name may be given again.
 prints it as `found while working on: T-2`, and on T-2 the other way, `found during it`; `list --found T-2` lists
 what T-2's work found, which is what to read when its work is reviewed. `new` fills it in when the card worked on
 here is plain, and says so: the one card active in this checkout (its file says so, or a claim made here, 5.4),
-else the card the branch is named for (`claude/t-142-next-load`: T-142). `--found ID` gives it, `--found none`
+else the card the branch is named for (`feature/t-12-export-csv`: T-12). `--found ID` gives it, `--found none`
 leaves it out; in a `--from-file` card, `found` takes keys or ids, and `found = []` in `[defaults]` leaves every card
 out of the guess. `edit`, `check` and `move` treat it as `relates`.
 
@@ -232,7 +232,7 @@ open, without having to remember that a record exists: a settled thing is not de
 
 The feature is on when `todo.toml` has a `[decisions]` table (2); without one nothing about it shows, and a card that
 names records fails `check`. Its `path` is the records' folder, relative to the backlog folder. A record is a file
-there whose name is an id of digits followed by a hyphen (`0039-a-posting-carries-directions.md`, id `0039`); other
+there whose name is an id of digits followed by a hyphen (`0039-csv-files-use-utf-8.md`, id `0039`); other
 files (a `README.md`) are not records. Its title is its first `# ` heading, less a leading `0039: `. What it left
 open is the text of its section headed `Not settled` (or the heading `unsettled` names), at any level: the lines
 from that heading to the next heading of the same or a higher level, trimmed. That section says one of three
@@ -244,13 +244,15 @@ things, and `show` and `decisions` tell them apart:
 | has the section, empty or saying only "Nothing." or "None." | `(nothing was left open)` |
 | has no such section | `(not written: the record has no "Not settled" section)`: nobody wrote it down |
 
-A record is not rewritten when something it left open is settled later: the line stays, and says what settled it in
-a last sentence that begins `Settled by` (or the words `settled` names): "Piles are wanted later and are their own
-card. Settled by record 0036." A line is a list item that begins a line, with the lines under it, or a paragraph in
-no item. `show` prints such a line with the rest, because whoever opens the card should see that it was settled and
-by what. `decisions --open` leaves it out (5.5). A line that says so of a part only, in the middle of a sentence
-("how much asking a tick: settled by card T-131"), is still open, and so is one whose `Settled by` sentence is not
-its last: when in doubt a line is shown.
+When a decision settles an open item, keep the item in the record and end it with a sentence
+beginning with `Settled by` (or the words configured in `settled`). For example, "Compressed exports
+have their own card. Settled by record 0036." An item is a list entry with its continuation lines
+or a standalone paragraph. `show` prints the entire item so readers can see how it was resolved.
+`decisions --open` leaves resolved items out (5.5).
+
+The position matters. "File limits. Rows per file: settled by card T-9." stays open because the
+phrase is inside a sentence. "Column order. Settled by record 0040. But not for custom columns."
+also stays open because another sentence follows.
 
 Give the field with `new --decisions 0039,0043` (or `0039 0043`, or `decisions` in a `--from-file` card), and change
 it as `relates` is changed: `edit ID --add decisions=0039`, `--remove decisions=0039`, `--set 'decisions=["0039"]'`
