@@ -281,7 +281,12 @@ def execute(a):
 
 def cmd(a):
     from . import cli
-    result = execute(a)
+    try:
+        result = execute(a)
+    except KeyboardInterrupt:
+        if a.action == "pending" and a.wait:
+            return 130
+        raise
     if cli.FMT == "json":
         cli.print_json(result)
     elif a.action == "next":
@@ -290,11 +295,14 @@ def cmd(a):
     else:
         for row in result if isinstance(result, list) else [result]:
             print("  ".join(f"{k}={v}" for k, v in row.items()))
+    if a.action == "pending" and a.wait and not result:
+        return 1
     if a.action == "doctor" and any(row["status"] == "problem" for row in result):
         return 1
 
 
 def commands(sub_parser):
+    from .cli import _seconds
     p = sub_parser("office", "manage optional private correspondence across local Git projects")
     group = p.add_subparsers(dest="action", required=True)
 
@@ -354,6 +362,10 @@ def commands(sub_parser):
             p.add_argument("--replace", action="store_true")
         if name == "register":
             p.add_argument("request")
+        if name == "pending":
+            p.add_argument("--wait", action="store_true", help="wait for any unseen notice for this subscriber here")
+            p.add_argument("--timeout", type=_seconds, metavar="SECONDS",
+                           help="limit --wait to this many seconds (zero checks once, timeout exits 1)")
         if name == "seen":
             p.add_argument("ids", nargs="+")
 
@@ -371,13 +383,18 @@ def notices(office, a):
         if not record or office.store.inboxes[record["source"]]["project"] != office.project:
             raise OfficeError("Expected a request sent from this project")
         routes.register(a.request, user)
+    elif a.action == "pending":
+        if a.wait:
+            from .cli import _mail_wait
+            return _mail_wait(routes.waiter(user, office.project), a.timeout)
+        if a.timeout is not None:
+            raise OfficeError("office pending --timeout requires --wait")
+        return routes.pending(user, office.project)
     else:
         def local_event(ident):
             event = office.store.messages.get(ident)
             return event and office.store.inboxes[event["target"]]["project"] == office.project
 
-        if a.action == "pending":
-            return [n for n in routes.pending(user) if local_event(n["id"])]
         if not all(map(local_event, a.ids)):
             raise OfficeError("Expected this project's notice IDs")
         routes.seen(user, a.ids)

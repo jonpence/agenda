@@ -137,3 +137,103 @@ def test_redirected_state_and_multiple_matching_clones(organization, run, monkey
     first = run("office", "init", "another")
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "two"))
     assert run("office", "status", "another") == first
+
+
+def test_pending_wait_rechecks_each_kind_of_event_and_keeps_the_output(run, organization, capsys, monkeypatch):
+    from agenda import office_mail
+
+    for project in ("compiler", "library"):
+        run("office", "join", "studio", "--as", project, at=project)
+        run("office", "bind", "studio", "main", "--subscriber", "worker", at=project)
+    writer = office.open_store("studio")
+    boxes = {writer.projects[b["project"]]["alias"]: b["id"] for b in writer.inboxes.values()}
+    source, target = boxes["compiler"], boxes["library"]
+    pending = ("office", "pending", "studio", "--subscriber", "worker")
+
+    class Clock:
+        now = 0
+        emit = None
+
+        def monotonic(self):
+            return self.now
+
+        def sleep(self, seconds):
+            self.now += seconds
+            emit, self.emit = self.emit, None
+            assert emit is not None, "slept with a notice already available or missed the event"
+            emit()
+
+    clock = Clock()
+    monkeypatch.setattr(cli, "time", clock)
+
+    def arrive(at, emit, kind):
+        clock.emit = emit
+        result = run(*pending, "--wait", "--timeout", "1", at=at)
+        assert clock.emit is None and len(result) == 1 and result[0]["kind"] == kind
+        assert run(*pending, at=at) == run(*pending, "--wait", at=at) == result
+        args = [*pending, "--dir", str(organization[at] / "todo"), "--format", "table"]
+        assert cli.main(args) == 0
+        text = capsys.readouterr().out
+        assert result[0]["id"] in text and "private body" not in text
+        assert cli.main([*args, "--wait"]) == 0
+        assert capsys.readouterr().out == text
+        run("office", "seen", "studio", result[0]["id"], "--subscriber", "worker", at=at)
+        return result[0]["id"]
+
+    request = arrive("library", lambda: office_mail.send(writer, source, target, "T-1", "", "private body"), "request")
+    arrive("compiler", lambda: office_mail.respond(writer, target, request, "", "private body"), "say")
+    arrive("library", lambda: office_mail.respond(writer, source, request, "", "private body"), "say")
+    arrive("compiler", lambda: office_mail.respond(writer, target, request, "", "private body", final=True), "reply")
+
+
+def test_pending_wait_timeout_assignment_loss_and_interrupt(run, organization, capsys, monkeypatch):
+    from agenda.office_notices import Notices
+
+    run("office", "join", "studio", "--as", "compiler")
+    pending = ("office", "pending", "studio", "--subscriber", "worker")
+    problem = run(*pending, "--wait", rc=2)
+    assert "no bound inbox" in problem and "registered" in problem
+    assert run(*pending) == []
+    assert "--wait" in run(*pending, "--timeout", "1", rc=2)
+    run("office", "bind", "studio", "main", "--subscriber", "worker")
+    args = [*pending, "--wait", "--dir", str(organization["compiler"] / "todo")]
+    calls = []
+    original = Notices._pending
+
+    def counted(*args, **kwargs):
+        calls.append(1)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(Notices, "_pending", counted)
+    assert cli.main([*args, "--timeout", "0", "--format", "json"]) == 1
+    assert capsys.readouterr() == ("[]\n", "") and len(calls) == 1
+    assert cli.main([*args, "--timeout", "0"]) == 1
+    assert capsys.readouterr() == ("", "")
+
+    class Clock:
+        now = 0
+        action = None
+
+        def monotonic(self):
+            return self.now
+
+        def sleep(self, seconds):
+            self.now += seconds
+            if self.action:
+                self.action()
+
+    clock = Clock()
+    monkeypatch.setattr(cli, "time", clock)
+    assert cli.main([*args, "--timeout", "3", "--format", "json"]) == 1
+    assert clock.now == 3 and capsys.readouterr() == ("[]\n", "")
+
+    def interrupt():
+        raise KeyboardInterrupt
+
+    clock.action = interrupt
+    assert cli.main(args) == 130
+    assert capsys.readouterr() == ("", "")
+    writer = office.open_store("studio")
+    routes = Notices(writer, office.home() / ".local")
+    clock.action = lambda: routes.unbind(next(iter(writer.inboxes)), "worker")
+    assert run(*pending, "--wait", "--timeout", "2", rc=2) == problem

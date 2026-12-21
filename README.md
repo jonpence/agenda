@@ -224,6 +224,19 @@ Use `--project library` to focus on one team or `--all` to
 see the queue and what's blocked. Reading the queue never claims a card or acknowledges mail.
 See [how Agenda orders turns](docs/TASKS.md#whose-turn-is-it).
 
+### Waiting for office mail
+
+From a connected project, a subscriber with an assigned inbox or open request can
+wait for new requests, follow-ups and final answers with one command.
+
+```sh
+agenda office pending studio --subscriber reviewer --wait --format json
+```
+
+Already unread notices return immediately. Add `--timeout 60` to wait up to a minute.
+After handling each notice, acknowledge its ID with `office seen` before waiting again.
+See [waiting for a notice](docs/TASKS.md#waiting-for-a-notice) for setup and exit codes.
+
 ### Private links and dependencies
 
 From the compiler checkout, inspect both cards and record an informational link.

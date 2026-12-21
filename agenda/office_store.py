@@ -265,6 +265,19 @@ class Store:
         for group, collection in records.items():
             setattr(self, group, collection)
 
+    def poll_revision(self):
+        """Change hint for an idle reader only. A pending journal always needs a full read."""
+        with self._lock():
+            git = self.root / ".git"
+            if (self._journal.exists() or git.is_symlink() or self.root.is_symlink()
+                    or (git / "HEAD").read_bytes().strip() != b"ref: refs/heads/main"):
+                return None
+            # Avoid a Git subprocess each second for an ordinary loose branch ref.
+            try:
+                return (git / "refs/heads/main").read_bytes().strip()
+            except FileNotFoundError:
+                return self._git("rev-parse", "--verify", "HEAD").strip()
+
     def reload(self):
         with self._lock():
             self._load()

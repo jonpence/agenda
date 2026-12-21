@@ -1,5 +1,6 @@
 """Pull-only, machine-local office notices. A subscriber name is a route, never a credential."""
 import re
+import time
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -33,12 +34,11 @@ class Notices:
         self.path = str(path)
 
     @contextmanager
-    def _state(self, occupant, write=True):
+    def _local(self, occupant, write):
         if not _subscriber(occupant):
             raise OfficeError("Expected a lowercase subscriber name of up to 64 letters, digits, - or _")
         try:
             with state.locked(self.path):
-                self.store.reload()
                 local = state.read(self.path, "notices", dict, shared=True)
                 if local is None:
                     local = dict(office=self.store.id, bindings={}, routes={}, seen={})
@@ -53,6 +53,12 @@ class Notices:
                     state.write(self.path, {"notices": local}, shared=True)
         except (state.StateError, OSError) as exc:
             raise OfficeError("Cannot access local notice state") from exc
+
+    @contextmanager
+    def _state(self, occupant, write=True):
+        with self._local(occupant, write) as local:
+            self.store.reload()
+            yield local
 
     def bind(self, inbox_id, occupant, replace=False):
         with self._state(occupant) as local:
@@ -75,21 +81,57 @@ class Notices:
             if local["routes"].setdefault(request_id, occupant) != occupant:
                 raise OfficeError("Request already registered to another subscriber")
 
-    def pending(self, occupant):
+    def pending(self, occupant, project=None):
         with self._state(occupant, write=False) as local:
-            records = self.store.messages
-            requests = sorted((m for m in records.values() if m["kind"] == "request"), key=_order)
-            successors = {m["previous"]: m for m in records.values() if m["previous"] and m["id"] not in self.store.resolutions}
-            answered = {m["request"] for m in records.values() if m["kind"] == "reply"}
-            notices = []
-            for request in requests:
-                for event in _chain(request, successors):
-                    ident = event["id"]
-                    if ident in answered or ident in local["seen"]:
-                        continue
-                    if _recipient(event, records, local) == occupant:
-                        notices.append(dict(id=ident, request=request["id"], kind=event["kind"]))
-            return notices
+            return self._pending(occupant, project, local, waiting=False)
+
+    def waiter(self, occupant, project):
+        """One wait can reuse only its own validated empty result. Never sleep under either lock."""
+        quiet = None
+        recheck = 0
+
+        def read():
+            nonlocal quiet, recheck
+            with self._local(occupant, write=False) as local:
+                # Take the hint before reloading. A concurrent commit can cause an
+                # extra refresh but cannot be mistaken for one we already read.
+                revision = self.store.poll_revision()
+                now = time.monotonic()
+                if revision and now < recheck and quiet == (revision, local):
+                    return []
+                self.store.reload()
+                result = self._pending(occupant, project, local, waiting=True)
+                quiet = None if result else (revision, local)
+                # Also catch out-of-band edits that did not advance Git history.
+                recheck = now + 30
+                return result
+
+        return read
+
+    def _pending(self, occupant, project, local, *, waiting):
+        def here(inbox):
+            box = self.store.inboxes.get(inbox)
+            return box and (project is None or box["project"] == project)
+
+        records = self.store.messages
+        requests = sorted((m for m in records.values() if m["kind"] == "request"), key=_order)
+        successors = {m["previous"]: m for m in records.values() if m["previous"] and m["id"] not in self.store.resolutions}
+        answered = {m["request"] for m in records.values() if m["kind"] == "reply"}
+        notices = []
+        for request in requests:
+            for event in _chain(request, successors):
+                ident = event["id"]
+                if ident in answered or ident in local["seen"]:
+                    continue
+                if here(event["target"]) and _recipient(event, records, local) == occupant:
+                    notices.append(dict(id=ident, request=request["id"], kind=event["kind"]))
+        if waiting and not notices:
+            bound = any(user == occupant and here(box) for box, user in local["bindings"].items())
+            registered = any(r["id"] not in answered and local["routes"].get(r["id"]) == occupant
+                             and here(r["source"]) for r in requests)
+            if not bound and not registered:
+                raise OfficeError("Cannot wait: subscriber has no bound inbox or open request registered in this project")
+        return notices
 
     def seen(self, occupant, ids):
         """Check the entire set before acknowledging, even if the recipient just answered the request."""
