@@ -167,7 +167,7 @@ def discover(store, folder):
             continue
         ident = state.read(str(_marker(B, store)), "project", str)
         if ident in store.projects:
-            candidates.setdefault(ident, {})[_location(B)] = B
+            candidates.setdefault(ident, {})[os.path.normcase(os.path.realpath(B.root))] = B
     result = []
     with state.locked(_links(store)):
         links = _connections(store)
@@ -177,7 +177,10 @@ def discover(store, folder):
             if old and Path(old["backlog"], "todo.toml").is_file():
                 prior = cli.Backlog(old["backlog"])
                 if cli.git_of(prior)[0] and state.read(str(_marker(prior, store)), "project", str) == ident:
-                    choices.setdefault(_location(prior), prior)
+                    # Keep the selected branch when other worktrees share its marker.
+                    # A separate clone with the same marker still needs disambiguation.
+                    choices = {path: b for path, b in choices.items() if _location(b) != _location(prior)}
+                    choices[os.path.normcase(os.path.realpath(prior.root))] = prior
             status = "missing"
             if len(choices) > 1:
                 status = "ambiguous"
@@ -323,6 +326,7 @@ def commands(sub_parser):
         p = command(action, f"{action} a local card and another project's card privately")
         p.add_argument("card", metavar="ID")
         p.add_argument("other", metavar="ALIAS:ID")
+        p.add_argument("--depends", action="store_true", help="the local card requires the other card to be done")
     p = command("join", "connect the current Git backlog and create its main inbox")
     p.add_argument("--as", dest="alias", required=True)
     p.add_argument("--reconnect", action="store_true", help="explicitly attach an existing project identity here")

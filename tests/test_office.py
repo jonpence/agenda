@@ -110,6 +110,7 @@ def test_walkthrough_uses_the_documented_commands(organization, capsys):
         if not line.startswith("agenda "):
             continue
         args = shlex.split(line.replace("REQUEST", request))[1:]
+        assert not {"--github", "--remote", "--backup"}.intersection(args)
         status = cli.main(args)
         out, err = capsys.readouterr()
         assert status == 0, (args, err)

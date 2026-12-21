@@ -856,6 +856,53 @@ or reports a missing card or unavailable project. Both tracked cards stay unchan
 `agenda office unlink studio T-1 library:T-1` retires the reference even if the other
 checkout is offline. History retains the original record. Repeating a link is harmless.
 
+#### Private dependencies
+
+When the local card must wait, use a directed dependency. From the compiler checkout:
+
+```sh
+agenda office link studio T-1 library:T-1 --depends
+agenda show T-1 --office studio
+agenda check --office studio
+agenda pick --office studio --claim
+agenda brief T-1 --office studio
+```
+
+The local card is the dependent. A plain link remains informational and can coexist with
+a dependency. Use `office unlink studio T-1 library:T-1 --depends` to retire the dependency
+alone. Both records use project identities and local card numbers. Keep qualified references
+out of tracked fields. `edit --set` and `--add` reject qualified project IDs in relationship fields.
+
+**Which revision counts?** Each command reads the current files once per project.
+A local card uses the invoking worktree. Another project's card uses the checkout selected
+at join or discovery. A linked worktree can therefore report its own card as done while
+the connected checkout still reports it as open. Discovery preserves an existing selection
+among linked worktrees. To deliberately change that selection, run
+`agenda office join studio --as library --reconnect` in the desired library checkout.
+Switching branches there or editing files there changes the next read. An uncommitted
+completion counts. This is a coordination check, not proof that a commit has merged.
+There is no automatic fetch, checkout, or lock across project repositories.
+
+| Observed prerequisite | Office state |
+| --- | --- |
+| Done with a verifiable dependency chain | Satisfied |
+| Open, active, waiting for a human check, or part of a reachable cycle | Blocked |
+| Missing, moved, dropped, unverifiable, or done with an unknown downstream dependency | Unknown |
+
+A moved card needs explicit relinking after verifying the new identity. Neither a blocked
+nor an unknown dependency permits an office claim. `pick --blocked` allows inspection.
+`brief` gives a read-only brief while unresolved and rejects a write set. In JSON,
+`office_dependencies` explains each private prerequisite and `blocked_by` includes
+unresolved qualified IDs. The ordinary tracked `depends` field stays local.
+
+New dependencies require a verifiable path free of cycles. Later local edits or a sync
+can introduce a cycle. `check --office studio` follows both local and private edges,
+reports the path and fails for cycles or unknown references. Open work alone is valid.
+`check --staged` remains a separate publication check. Commands without `--office`
+ignore the private graph, including existing sessions and standalone claims. Use the
+office option consistently in a workflow that relies on cross-project dependencies.
+Treat office output, including briefs and Markdown, as private.
+
 #### Rounds and notifications
 
 `mail send` defaults to the project's main inbox as sender. Use `--from review` to choose a
@@ -1037,8 +1084,9 @@ If project recovery is incomplete, correct the sources and rerun reconnect on th
 
 To rehearse without touching operational offices, run the isolated suite with
 `tests/test_office_recovery.py` as described in [development](DEVELOPMENT.md). The exercise
-discards access to the original homes, clones two projects, checks participants, messages and
-outstanding requests, binds fresh subscribers and answers an earlier request.
+discards access to the original homes, clones two projects, checks participants, messages,
+private links, associated cards and outstanding requests, then binds fresh subscribers.
+Answering a recovered request leaves its separate card dependency in force.
 
 ## 6. Importing a Markdown backlog
 

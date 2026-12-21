@@ -122,3 +122,72 @@ def test_associations_preserve_origin_and_per_request_visibility(run, organizati
     run(*args, "T-2", "--remove", *JSON, at="library")
     assert run("mail", "threads", "T-2", *JSON, at="library") == []
     assert run("mail", "threads", "T-1", *JSON, at="library")[0]["associated"] == ["library:T-1"]
+
+
+def test_office_pick_and_brief_refuse_claims_until_verified_done(run, organization):
+    private = ("--office", "studio")
+    run("office", "link", "studio", "T-1", "library:T-1", "--depends")
+    assert run("pick", "--format", "json")[0]["id"] == "T-1"
+    assert run("pick", "--blocked", "--claim", *JSON) == []
+    assert "blocked (open)" in run("pick", *private)
+    assert run("pick", "--blocked", *JSON)[0]["blocked_by"] == ["library:T-1"]
+    assert run("list", *JSON)[0]["office_dependencies"][0]["state"] == "blocked"
+    assert "Read-only" in run("brief", "T-1", *private)
+    assert "unresolved" in run("brief", "T-1", "--writes", "src", *private, rc=2)
+    assert "all well formed" in run("check", *private)
+    run("check", "--staged", *private, rc=2)
+    root = organization["library"]
+    moved = root.rename(root.with_name("offline"))
+    assert "unavailable" in run("check", *private, rc=1)
+    assert run("pick", "--claim", *JSON) == []
+    assert "unknown" in run("show", "T-1", *private)
+    assert "unknown" in run("brief", "T-1", *private)
+    moved.rename(root)
+    run("done", "T-1", at="library")
+    assert "satisfied" in run("brief", "T-1", *private)
+    picked, = run("pick", "--claim", *JSON)
+    assert picked["status"] == "active" and picked["blocked_by"] == []
+
+
+def test_mixed_cycles_and_missing_sources_can_be_repaired(run, organization):
+    args = ("office", "link", "studio")
+    run("new", "T", "Another task", at="library")
+    run("edit", "T-1", "--add", "depends=T-2", at="library")
+    run(*args, "T-1", "library:T-1", "--depends")
+    assert "cycle" in run(*args, "T-2", "compiler:T-1", "--depends", at="library", rc=2)
+    run("edit", "T-1", "--remove", "depends=T-2", at="library")
+    run(*args, "T-2", "compiler:T-1", "--depends", at="library")
+    # A plain local edit or a later sync can introduce a cycle after the office write.
+    run("edit", "T-1", "--add", "depends=T-2", at="library")
+    assert "cycle" in run("check", "--office", "studio", rc=1)
+    assert "cycle" in run("show", "T-1", "--office", "studio")
+    (organization["library"] / "todo/T-2.md").unlink()
+    assert "missing" in run("check", "--office", "studio", at="library", rc=1)
+    run("office", "unlink", "studio", "T-2", "compiler:T-1", "--depends", at="library")
+    run("office", "unlink", "studio", "T-1", "library:T-1", "--depends")
+    assert "all well formed" in run("check", "--office", "studio")
+
+
+def test_private_ids_do_not_enter_tracked_relationships(run, organization):
+    card = organization["compiler"] / "todo/T-1.md"
+    before = card.read_bytes()
+    for field in ("depends", "relates"):
+        assert "office link" in run("edit", "T-1", "--set", f'{field}=["library:T-1"]', rc=2)
+        assert "office link" in run("edit", "T-1", "--add", f"{field}=library:T-1", rc=2)
+    assert card.read_bytes() == before
+
+
+def test_foreign_read_follows_registered_checkout_until_explicitly_rebound(run, organization, tmp_path):
+    library = organization["library"]
+    other = tmp_path / "other"
+    subprocess.run(["git", "worktree", "add", "-b", "feature", str(other)], cwd=library,
+                   capture_output=True, check=True)
+    organization["feature"] = other
+    run("office", "link", "studio", "T-1", "library:T-1", "--depends")
+    run("done", "T-1", at="feature")
+    run("office", "discover", "studio", str(other))
+    assert run("show", "T-1", *JSON, at="feature")[0]["status"] == "done"
+    assert run("show", "library:T-1", *JSON)[0]["status"] == "open"
+    assert run("pick", *JSON) == []
+    run("office", "join", "studio", "--as", "library", "--reconnect", at="feature")
+    assert run("pick", *JSON)[0]["office_dependencies"][0]["state"] == "satisfied"

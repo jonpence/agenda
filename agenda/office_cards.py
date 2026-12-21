@@ -68,6 +68,18 @@ class Reader:
             raise OfficeError(f"Project {self.alias(project)} unavailable. Check its backlog and office connection")
         return self._cache[project]
 
+    @cached_property
+    def dependencies(self):
+        from .office_dependencies import Dependencies
+        return Dependencies(self)
+
+    def view(self, project):
+        backlog = self.backlog(project)
+        if backlog.office_dependencies is None:
+            backlog.office_dependencies = {ident: rows for ident in backlog.cards
+                                           if (rows := self.dependencies.states((project, ident)))}
+        return backlog
+
     def identity(self, node):
         return dict(project=self.alias(node[0]), qualified_id=self.label(node))
 
@@ -139,14 +151,17 @@ def link_cards(a, backlog):
     target = reader.node(a.other)
     if target[0] == reader.local:
         raise OfficeError("Specify a card in another project as ALIAS:ID")
+    kind = "depends" if a.depends else "relates"
     remove = a.action == "unlink"
     with reader.store.transaction():
         if not remove:
             reader.require_card(source)
             reader.require_card(target)
-        changed = reader.change("relates", source, target, remove)
+            if a.depends:
+                reader.dependencies.check_add(source, target)
+        changed = reader.change(kind, source, target, remove)
     automatic(reader.store)
-    return dict(action=a.action, card=reader.label(source), other=reader.label(target), changed=changed)
+    return dict(action=a.action, kind=kind, card=reader.label(source), other=reader.label(target), changed=changed)
 
 
 class Correspondence:

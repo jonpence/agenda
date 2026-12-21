@@ -603,6 +603,7 @@ class Backlog:
         self._records = None   # read when asked for: records()
         self.key = ""          # the key naming it, when a command needs one (move: backlog_key)
         self.cards, self.notes, self.problems = {}, {}, []
+        self.office_dependencies = None
         self._checkout = self._claims = self._git_of = None   # found when asked for: checkout_of(), live_claims(), git_of()
         for p in sorted(glob.glob(os.path.join(self.root, "*.md"))):
             if not ID_RE.match(os.path.splitext(os.path.basename(p))[0]):
@@ -721,11 +722,20 @@ class Backlog:
             raise TodoError(f"no card or annotation {ident!r} in {self.root} (`{HOST.name} list --all` lists them)")
         return it
 
-    def blocked(self, c):
+    def private_dependencies(self, c):
+        return (self.office_dependencies or {}).get(c.id, [])
+
+    def private_blockers(self, c):
+        return [row["target"] for row in self.private_dependencies(c) if row["state"] != "satisfied"]
+
+    def local_blockers(self, c):
         return [d for d in c.depends if d in self.cards and self.cards[d].open]
 
+    def blocked(self, c):
+        return self.local_blockers(c) + self.private_blockers(c)
+
     def waiting_on(self, c):
-        return [i for i in self.blocked(c) if self.cards[i].status == "waiting"]
+        return [i for i in self.local_blockers(c) if self.cards[i].status == "waiting"]
 
     def pending_check(self, c):
         return c.status == "waiting" or bool(self.waiting_on(c))
@@ -1077,10 +1087,16 @@ def show_note(n, out):
         out.append(P.body(n.body))
 
 
+def dependency_lines(B, c):
+    return [f"Private dependency {row['target']}: {row['state']} ({row['reason']})"
+            for row in B.private_dependencies(c)]
+
+
 def show_card(B, c, brief=False, skip_notes=(), git=None):
     name = f" {P(str(c.name), 'cyan')}" if c.name else ""
     out = [f"{P(c.id, 'bold')}{name}  {P.inline(c.title, 'bold')}", fields_line(B, c)]
-    blocked = B.blocked(c)
+    out.extend(dependency_lines(B, c))
+    blocked = B.local_blockers(c)
     if c.depends:
         out.append(_label(f"depends on: {', '.join(c.depends)}")
                    + (P(f"   (BLOCKED by open {', '.join(blocked)})", "magenta") if blocked else ""))
@@ -1194,6 +1210,8 @@ def card_json(B, c, records=False):
         out["human_check"] = c.section(HUMAN_CHECK)
     if waiting := B.waiting_on(c):
         out["waiting_on"] = waiting
+    if B.office_dependencies is not None:
+        out["office_dependencies"] = B.private_dependencies(c)
     if records:
         out["records"] = [record_json(i, r) for i, r in B.card_records(c)]
     return out
@@ -1251,6 +1269,7 @@ def md_note(n, level=3):
 
 def md_card(B, c, brief=False):
     out = [f"### {id_label(c)}: {c.title}", "", fields_line(B, c)]
+    out.extend("- " + line for line in dependency_lines(B, c))
     for label, ids in (("depends on", c.depends), ("relates to", c.relates), ("found while working on", c.found),
                        ("decisions", c.decisions), ("files", c.files)):
         if ids:
@@ -1312,7 +1331,7 @@ def cmd_list(a):
         raise TodoError("--project requires --office")
     if reader:
         project = reader.project(a.project) if a.project is not None else reader.local
-        B = reader.backlog(project)
+        B = reader.view(project)
         a.policy = B.policy
         P.ids = set(B.cards) | set(B.notes)
     cs = list(B.cards.values())
@@ -1397,13 +1416,17 @@ def cmd_decisions(a):
 
 def cmd_pick(a):
     B = _load(a)
+    reader = _office_reader(a, B)
+    if reader:
+        B = reader.view(reader.local)
     candidates = [c for c in B.cards.values() if c.open and (a.kind is None or c.kind in a.kind)]
     cs = [c for c in candidates if c.workable]
     waiting = len(candidates) - len(cs)
     waiting_hint = f"{waiting} waiting for a human check ({HOST.name} list --status waiting)" if waiting else ""
     skipped_user = [c for c in cs if not B.agent_kind(c.kind)] if not a.any_kind else []
     cs = [c for c in cs if c not in skipped_user]
-    blocked = [c for c in cs if B.blocked(c) and (not a.blocked or (a.claim and B.waiting_on(c)))]
+    blocked = [c for c in cs if B.blocked(c) and
+               (not a.blocked or (a.claim and (B.waiting_on(c) or B.private_blockers(c))))]
     cs = [c for c in cs if c not in blocked]
     active = [c for c in cs if taken(B, c)] if not a.active else []
     cs = [c for c in cs if c not in active]
@@ -1429,6 +1452,9 @@ def cmd_pick(a):
         return print_json([card_json(B, c, records=True) for c in cs[:max(1, a.n)]])
     if not cs:
         print("nothing to pick: no open, unblocked card" + (" of those kinds" if a.kind else ""))
+        for card in blocked:
+            for line in dependency_lines(B, card):
+                print(f"{card.id}: {line}")
         if left_active or waiting_hint:
             print(P("\nleft out: " + "; ".join(filter(None, (left_active, waiting_hint))), "dim"))
         return 0
@@ -1454,7 +1480,10 @@ def cmd_pick(a):
         left.append(f"{len(skipped_user)} for a person (kinds with agent = false; --any-kind includes them)")
     if blocked:
         hint = "human checks still prevent claims" if a.blocked else "--blocked includes them"
-        left.append(f"{len(blocked)} blocked by open dependencies ({hint})")
+        if reader:
+            left.append(f"{len(blocked)} blocked by dependencies (use show --office for details)")
+        else:
+            left.append(f"{len(blocked)} blocked by open dependencies ({hint})")
     if left_active:
         left.append(left_active)
     if not_routine:
@@ -1634,7 +1663,7 @@ def cmd_show(a):
     for ident in a.ids:
         if reader:
             node = reader.node(ident)
-            B = reader.backlog(node[0])
+            B = reader.view(node[0])
             a.policy = B.policy
             P.ids = set(B.cards) | set(B.notes)
             ident = node[1]
@@ -1714,7 +1743,13 @@ def cmd_review(a):
     print(reviews.render(data, FMT == "markdown"))
 
 
+def _local_ids(ids):
+    if any(isinstance(i, str) and ":" in i for i in ids):
+        raise TodoError("Tracked references require local card IDs. Use office link for private relationships")
+
+
 def _ids_exist(B, ids):
+    _local_ids(ids)
     bad = [i for i in ids if i not in B.cards]
     if bad:
         raise TodoError(f"no card {', '.join(bad)}")
@@ -2181,6 +2216,8 @@ def _edit(B, it, a):
         k, v = _parse_set(kv)
         if k not in order:
             raise TodoError(f"--set {k}: not a field (fields: {', '.join(order)})")
+        if k in ("depends", "relates", "found", "cards"):
+            _local_ids(v if isinstance(v, list) else [v])
         it.meta[k] = v
         changed.append(k)
     for kv in a.add:
@@ -2370,6 +2407,8 @@ def cmd_state(a):
 
 def cmd_check(a):
     if a.staged:
+        if a.office is not None:
+            raise TodoError("--staged checks publication only and cannot be combined with --office")
         if a.branches:
             raise TodoError("--staged checks publication only and cannot be combined with --branches")
         issues = publication.staged(find_root(a.dir, must_exist=False), HOST.publication_home())
@@ -2382,6 +2421,9 @@ def cmd_check(a):
     if a.staged:
         return 0
     problems = B.check()
+    reader = _office_reader(a, B)
+    if reader:
+        problems.extend(reader.dependencies.problems(reader.local))
     problems.extend(reviews.problems(B.root, B.cards))
     if a.branches:
         with IdBook(B, write=False, inspect=True) as book:
@@ -3515,11 +3557,19 @@ def cmd_brief(a):
         print(f"{c.id}: finished {len(gone)} claim(s)" + (f" ({', '.join(n or 'unnamed' for n in gone)})")
               + f"; the card is still {c.status}" + (f" (`{HOST.name} done {c.id}` closes it)" if c.open else ""))
         return
+    reader = _office_reader(a, B)
+    if reader:
+        B = reader.view(reader.local)
     if not c.open:
         print(f"{HOST.name} brief: {c.id} is {c.status}", file=sys.stderr)
     key, owner = backlog_owner(B.root)
     extra = HOST.brief_extra(a, B, c, owner) or {}
     writes = list(dict.fromkeys(_norm_path(w, owner) for w in [*a.writes, *extra.get("writes", [])]))
+    if B.private_blockers(c):
+        if writes:
+            raise TodoError(f"{c.id}: unresolved private dependencies, omit --writes for a read-only brief")
+        print(f"# Read-only brief for {c.id} (unresolved private dependencies)\n\n" + md_card(B, c))
+        return
     if B.pending_check(c):
         if writes:
             raise TodoError(f"{c.id}: pending a human check, omit --writes for a read-only brief")
@@ -4007,7 +4057,7 @@ def build(prog=None):
                                       epilog=epilog, formatter_class=HelpFormatter)
         p.add_argument("--dir", metavar="PATH", default=argparse.SUPPRESS if group else None,
                        help="the backlog folder (default: found as below)")
-        if not group and name in ("show", "list"):
+        if not group and name in ("show", "list", "pick", "brief", "check"):
             p.add_argument("--office", metavar="NAME", help="resolve cards in a connected private office")
         if not group and name == "list":
             p.add_argument("--project", metavar="ALIAS", help="read this project's backlog with --office")

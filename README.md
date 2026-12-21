@@ -186,7 +186,7 @@ Exit codes: 0 done; 1 `check` found problems or a mail wait timed out; 2 a usage
 
 The optional Post Office lets two projects discuss a request while keeping separate backlogs.
 From the parent directory of two Git repositories with Agenda backlogs, try the following.
-The compiler backlog should already have a card named `T-1`.
+Both backlogs should already have a card named `T-1`.
 
 ```sh
 agenda office init studio
@@ -199,12 +199,44 @@ agenda mail inbox main --office studio --dir library/todo
 Use the printed request ID for `REQUEST`. A question keeps the request open. Only a final reply resolves it.
 
 ```sh
+agenda mail associate REQUEST T-1 --office studio --dir library/todo
 agenda mail say REQUEST --office studio --dir library/todo --body "Which input?"
+agenda office overview studio
 agenda mail wait REQUEST --office studio --dir compiler/todo --activity
 agenda mail say REQUEST --office studio --dir compiler/todo --body "The empty string."
 agenda mail reply REQUEST --office studio --dir library/todo --body "Checked. It returns an empty list."
 agenda mail wait REQUEST --office studio --dir compiler/todo
 ```
+
+The request stays on `compiler:T-1`. The library team can find it from its own `T-1`,
+even after answering. The office overview counts conversations and unanswered requests
+separately. It also reports clarifications, human checks and the last known backup status.
+
+### Private links and dependencies
+
+From the compiler checkout, inspect both cards and record an informational link.
+
+```sh
+agenda show T-1 library:T-1 --office studio
+agenda list --project library --office studio
+agenda office link studio T-1 library:T-1
+```
+
+If compiler work actually requires the library card to be done, add a dependency.
+The link and the dependency live in the office. Neither changes the tracked cards.
+
+```sh
+agenda office link studio T-1 library:T-1 --depends
+agenda check --office studio
+agenda pick --office studio
+agenda brief T-1 --office studio
+```
+
+Only commands with `--office` consult private dependencies. They use the connected
+worktree's current files, including uncommitted changes. An unavailable prerequisite
+prevents a claim. See [checkout selection and dependency states](docs/TASKS.md#private-dependencies).
+
+### Private office backup and recovery
 
 Office records are automatically committed **locally**. A remote backup is opt-in.
 To create a private GitHub backup with an authenticated GitHub CLI and Git transport, or restore it
