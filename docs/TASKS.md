@@ -835,6 +835,20 @@ and acknowledgements stay outside tracked records. All office commands accept `-
 - `agenda office inbox studio add review` adds a seat to the current project.
   `agenda office inbox studio list` lists addresses across the office.
 
+#### Reading another backlog
+
+Run these from a connected project. Unqualified IDs refer to the checkout you are in.
+
+```sh
+agenda show T-1 library:T-1 --office studio
+agenda list --office studio --project library --status waiting
+```
+
+Foreign reads use the worktree registered by join or discovery, including its uncommitted
+changes. Agenda checks the private marker, repository location and recorded history roots
+when available. A missing checkout never falls back to a local card. JSON keeps the original
+`id` and adds `project` and `qualified_id`. Filters on a list apply to the selected project.
+
 #### Rounds and notifications
 
 `mail send` defaults to the project's main inbox as sender. Use `--from review` to choose a

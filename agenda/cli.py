@@ -1299,8 +1299,22 @@ def _load(a):
     return B
 
 
+def _office_reader(a, B):
+    if a.office is not None:
+        from .office_cards import Reader
+        return Reader.here(B, a.office)
+
+
 def cmd_list(a):
     B = _load(a)
+    reader = _office_reader(a, B)
+    if a.project is not None and not reader:
+        raise TodoError("--project requires --office")
+    if reader:
+        project = reader.project(a.project) if a.project is not None else reader.local
+        B = reader.backlog(project)
+        a.policy = B.policy
+        P.ids = set(B.cards) | set(B.notes)
     cs = list(B.cards.values())
     if not a.all:
         cs = [c for c in cs if (c.status == a.status if a.status else c.open)] if a.status != "any" else cs
@@ -1331,7 +1345,9 @@ def cmd_list(a):
            "id": lambda c: B.sort_key(c)[2:]}[a.sort]
     cs.sort(key=key)
     if FMT == "json":
-        return print_json([card_json(B, c) for c in cs])
+        return print_json([card_json(B, c) | (reader.identity((project, c.id)) if reader else {}) for c in cs])
+    if reader:
+        print(f"Project {reader.alias(project)}")
     if FMT == "markdown":
         print(md_table(B, cs))
         return
@@ -1613,15 +1629,26 @@ def cmd_handoff(a):
 
 def cmd_show(a):
     B = _load(a)
-    items = [B.get(ident) for ident in a.ids]
+    reader = _office_reader(a, B)
     output = []
-    for it in items:
+    for ident in a.ids:
+        if reader:
+            node = reader.node(ident)
+            B = reader.backlog(node[0])
+            a.policy = B.policy
+            P.ids = set(B.cards) | set(B.notes)
+            ident = node[1]
+        elif ":" in ident:
+            raise TodoError("Qualified cards require --office")
+        it = B.get(ident)
         note = it.id in B.notes
         events = [] if note else reviews.load(B.root, it.id)
         if FMT == "json":
             data = note_json(it) if note else card_json(B, it, records=True)
             if events:
                 data["review"] = reviews.summary(events)
+            if reader:
+                data.update(reader.identity(node))
             output.append(data)
             continue
         if FMT == "markdown":
@@ -1637,6 +1664,8 @@ def cmd_show(a):
             text = show_card(B, it, brief=a.brief, git=GitView(B))
         if events:
             text += f"\n\n{reviews.brief(reviews.summary(events))}\n{HOST.name} review {it.id}"
+        if reader:
+            text = reader.label(node) + "\n" + text
         output.append(text)
     if FMT == "json":
         return print_json(output)
@@ -3970,6 +3999,10 @@ def build(prog=None):
                                       epilog=epilog, formatter_class=HelpFormatter)
         p.add_argument("--dir", metavar="PATH", default=argparse.SUPPRESS if group else None,
                        help="the backlog folder (default: found as below)")
+        if not group and name in ("show", "list"):
+            p.add_argument("--office", metavar="NAME", help="resolve cards in a connected private office")
+        if not group and name == "list":
+            p.add_argument("--project", metavar="ALIAS", help="read this project's backlog with --office")
         if group or name in ("pick", "next", "show", "list", "notes", "decisions", "stale", "review"):
             p.add_argument("--color", choices=COLORS, default=None,
                            help="colour: auto (the default: only on a terminal, unless NO_COLOR is set), always, "
