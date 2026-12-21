@@ -164,7 +164,7 @@ What, why, where to start.
 | `annotate`, `notes` | Write and list notes that span several cards: how they interact, where to start. |
 | `review` | Read review rounds, compare revisions or append evidence. |
 | `mail` | Send requests between worktrees, wait for answers and recover a card's correspondence. |
-| `office` | Connect local Git projects and exchange messages using `mail` with `--office NAME`. |
+| `office` | Connect Git projects, exchange mail with `--office NAME`, back up and restore private correspondence. |
 | `handoff` | End a session with a pinned note that the next `next` prints first. |
 | `brief` | Print a card as the prompt for an agent you start, with its write set. |
 | `move` | Carry cards to another backlog, leaving stubs behind. |
@@ -206,7 +206,21 @@ agenda mail reply REQUEST --office studio --dir library/todo --body "Checked. It
 agenda mail wait REQUEST --office studio --dir compiler/todo
 ```
 
-Office records are automatically committed **locally**. No remote or backup is configured.
+Office records are automatically committed **locally**. A remote backup is opt-in.
+To create a private GitHub backup with an authenticated GitHub CLI and Git transport, or restore it
+on a replacement machine, see [backup and recovery](docs/TASKS.md#511-backup-and-recovery).
+
+```sh
+# On the original machine, after reviewing the office contents
+agenda office init studio --github OWNER/REPOSITORY --backup
+agenda office doctor studio
+
+# On a replacement machine, using a fresh Agenda home
+agenda office restore studio --github OWNER/REPOSITORY --projects DIRECTORY
+```
+
+Restoring alone leaves publication disabled. Include `--backup` on restore to resume it.
+The office holds correspondence. Back up participating projects separately.
 Omitting `--office` keeps using standalone mail, including after joining an office.
 See the [manual](docs/TASKS.md#510-post-office) for notification routing, migration and recovery.
 

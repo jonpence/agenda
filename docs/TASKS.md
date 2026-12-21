@@ -883,12 +883,115 @@ This is a copy at a point in time. Running both systems as writers can create co
 answers. To roll back before new office activity, resume the original clients without the
 office option. After new activity, reconcile it first.
 
-Git commits are local. There is no automatic remote backup or synchronization. Preserve the
-office repository and local state independently. After an interrupted operation check
+Git commits stay local unless you [enable backup](#511-backup-and-recovery). After an interrupted operation check
 `office status studio` for pending records. Repeat `office init studio` to finish the journaled
 commit. Check the outbox and thread before retrying a send. A recorded message may already
 exist even if Git failed. If an identity or committed record has changed, stop and recover
 the original from a trusted backup. Never edit records to silence validation.
+
+### 5.11 Backup and recovery
+
+An office works offline by default. A local Git commit survives a process restart. Only a copy
+on another machine or independent storage can protect it against losing the disk. Back up the
+participating project repositories independently, including any work needed to resume a request.
+
+#### Enabling backup
+
+After reviewing the correspondence and membership, choose **one** destination.
+
+```sh
+# Private GitHub repository, created if absent
+agenda office init studio --github OWNER/REPOSITORY --backup
+
+# Existing trusted destination, such as an empty bare Git repository
+agenda office init studio --remote ABSOLUTE_PATH_OR_URL --trust-remote --backup
+```
+
+Both forms work for new and existing local offices. Repeating setup with the same destination
+resumes it. The initial synchronization happens during setup. Future writes trigger synchronization
+unless you include `--manual`. With manual backup, run `agenda office sync studio` regularly.
+No daemon runs in the background. Run sync to retrieve new work if this machine has been idle.
+
+- GitHub setup uses the existing `gh` login to check or create a private repository on github.com.
+  Git also needs noninteractive access to fetch and push. With no argument, `--github` uses the
+  office name under the signed-in account. Giving a GitHub URL via `--remote` requires an existing
+  repository. Agenda checks both private visibility and repository ID before publication. Loss of
+  visibility, a different identity or an inconclusive check stops the upload. A change to public
+  visibility may already have exposed earlier backups. Stop and review the destination immediately.
+- Other destinations require explicit `--trust-remote`. This accepts responsibility for verifying
+  their ownership, privacy and access controls. Use an absolute local path, HTTPS or SSH, without
+  embedded credentials. A conventional SSH transport user named `git` is allowed. Git URL rewriting
+  is rejected. Verify SSH host keys and configure authentication separately.
+- The destination should be empty or contain this office on `main`. Only validated records are
+  copied into a temporary checkout for a normal fast-forward Git push. No local connection settings,
+  notification bindings or unrelated commits are exported. **Message contents, names, author credits,
+  project history fingerprints and revisions travel with the backup.** Check them before enabling it.
+- `agenda office disconnect-backup studio` forgets the local destination without deleting either copy.
+  Run it before deliberately changing destinations. It cannot retract data already published.
+
+#### Checking delivery and backup
+
+`agenda office status studio` shows local state and the last known backup result. The pending backup
+count covers immutable records, including setup records. A message can be delivered locally while
+backup is pending. If a network operation fails, check the thread before resending. Restore access
+and run `agenda office sync studio`. A lost push confirmation can be retried safely.
+
+`agenda office doctor studio` checks office history, project connections, notice state, bindings
+and the configured remote. It fetches and validates the backup in temporary storage. It does not
+publish records. Exit 1 means at least one check needs attention, including unbound inboxes.
+An unbound inbox still supports manual reading. No check can prove that a subscriber is running.
+`agenda office doctor studio --repair` can finish a journaled local commit or rebuild a stale
+location entry from a verified checkout marker. It never answers mail or assigns a listener.
+
+Independent additions combine on sync. A competing push can require a retry. If two machines
+gave different final answers to the same preceding message, sync stops with the request and both
+answer IDs. Read the thread on **both** machines before choosing. For two competing final replies,
+record a deliberate decision using
+
+```sh
+agenda office sync studio --prefer ACCEPTED_ANSWER_ID OTHER_ANSWER_ID
+```
+
+Repeat the option for additional pairs if needed. The decision is a new immutable record.
+Both original replies remain in the thread, with the other marked superseded. The accepted reply
+is returned by `mail wait`. Sync the other machine to pick up the decision. This option cannot
+combine divergent intermediate messages, change project identities or repair rewritten history.
+For other conflicts preserve both copies and inspect the histories separately before proceeding.
+
+#### Rebuilding after machine loss
+
+Install Agenda and Git. For GitHub, authenticate the GitHub CLI and Git. Start with a fresh
+Agenda home. Choose an unused office name. Either restore after cloning project repositories
+yourself or supply explicit trusted sources for missing projects.
+
+```sh
+agenda office restore studio --github OWNER/REPOSITORY --projects DIRECTORY --backup
+agenda office reconnect studio --projects DIRECTORY --source compiler=COMPILER_URL --source library=LIBRARY_URL
+agenda office inbox studio list --dir DIRECTORY/compiler/todo
+agenda office bind studio main --subscriber new-lead --dir DIRECTORY/compiler/todo
+agenda mail inbox main --office studio --dir DIRECTORY/compiler/todo
+agenda office doctor studio
+```
+
+The restore destination can instead be `--remote ABSOLUTE_PATH_OR_URL --trust-remote`.
+Omit `--backup` for a local recovery with no remote writes. A restore checks the office records
+and reconstructs the local view. No old subscriber, registration or acknowledgement is restored.
+Before binding a new listener, inspect pending requests and account for historical activity that
+may be shown again. Rebind only the inboxes the new session owns.
+
+The project report distinguishes connected, missing, ambiguous and failed checkouts. The optional
+`--projects` search uses the root commits recorded at enrollment. A shared history, multiple backlogs,
+a shallow clone, an older registration without fingerprints or duplicate matches can require a manual
+choice. Use `office join studio --as ALIAS --reconnect` from a verified checkout to reconnect explicitly.
+Clone URLs and machine paths stay out of office history. Both restore and reconnect accept repeated
+`--source ALIAS=REPOSITORY` arguments. Each source must be trusted and available independently.
+The destination must be outside existing repositories. Agenda never replaces existing checkouts.
+If project recovery is incomplete, correct the sources and rerun reconnect on the restored office.
+
+To rehearse without touching operational offices, run the isolated suite with
+`tests/test_office_recovery.py` as described in [development](DEVELOPMENT.md). The exercise
+discards access to the original homes, clones two projects, checks participants, messages and
+outstanding requests, binds fresh subscribers and answers an earlier request.
 
 ## 6. Importing a Markdown backlog
 
