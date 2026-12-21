@@ -19,6 +19,11 @@ class Dependencies:
             self._nodes[node] = self._read(node)
         return self._nodes[node]
 
+    @staticmethod
+    def valid_references(card):
+        return isinstance(card.depends, list) and all(isinstance(dep, str) and ID_RE.fullmatch(dep)
+                                                      for dep in card.depends)
+
     def _read(self, node):
         project, ident = node
         targets = self._edges.get(node, set()).copy()
@@ -28,8 +33,7 @@ class Dependencies:
             return "unavailable", targets
         if card is None:
             return "missing", targets
-        if not isinstance(card.depends, list) or any(not isinstance(dep, str) or not ID_RE.fullmatch(dep)
-                                                     for dep in card.depends):
+        if not self.valid_references(card):
             return "invalid dependencies", targets
         targets.update((project, dep) for dep in card.depends)
         if card.status not in ("done", "open", "active", "waiting", "moved", "dropped"):
@@ -77,9 +81,10 @@ class Dependencies:
                 resolved[current] = (cycle or resolved[other][0], unknown or resolved[other][1])
         return problems
 
-    def states(self, node):
-        """Private edges only. A known cycle blocks even a target already marked done."""
-        targets = sorted(self._edges.get(node, ()), key=self.reader.label)
+    def states(self, node, *, include_local=False):
+        """Private edges by default. A known cycle blocks even a target already marked done."""
+        edges = self._node(node)[1] if include_local else self._edges.get(node, ())
+        targets = sorted(edges, key=self.reader.label)
         self._walk(targets, self._resolved)
         rows = []
         for target in targets:

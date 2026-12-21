@@ -1,20 +1,15 @@
 """Local workload and last known backup status. Reading never contacts a remote."""
 from collections import defaultdict
 
-from . import office, office_sync, state
+from . import office, office_mail, office_sync, state
 from .office_cards import Reader
 from .office_store import OfficeError
 
 
 def overview(store):
-    # Use the validated successor order, even when senders' clocks disagree.
-    following = {m["previous"] for m in store.messages.values() if m["previous"]}
     threads = defaultdict(set)
     counts = defaultdict(lambda: dict(requests=0, incoming=0, outgoing=0, clarifications=0))
-    for ident, last in store.messages.items():
-        if ident in following or last["kind"] == "reply":
-            continue
-        request = last if last["kind"] == "request" else store.messages[last["request"]]
+    for request, last in office_mail.pending_rounds(store):
         source, target = request["source"], request["target"]
         senders = {("inbox", source), ("project", store.inboxes[source]["project"])}
         recipients = {("inbox", target), ("project", store.inboxes[target]["project"])}

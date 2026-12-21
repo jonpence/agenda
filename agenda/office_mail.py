@@ -65,6 +65,14 @@ def respond(store, source, request, who, body, final=False):
     return message
 
 
+def pending_rounds(store):
+    """Yield each unanswered request and its latest message in causal order within that round."""
+    followed = {m["previous"] for m in store.messages.values() if m["previous"]}
+    for ident, last in store.messages.items():
+        if ident not in followed and last["kind"] != "reply":
+            yield (last if last["kind"] == "request" else store.messages[last["request"]]), last
+
+
 def inbox(store, target):
     if target not in store.inboxes:
         raise OfficeError("Unknown inbox")

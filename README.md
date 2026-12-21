@@ -165,6 +165,7 @@ What, why, where to start.
 | `review` | Read review rounds, compare revisions or append evidence. |
 | `mail` | Send requests between worktrees, wait for answers and recover a card's correspondence. |
 | `office` | Connect Git projects, exchange mail with `--office NAME`, back up and restore private correspondence. |
+| `office next NAME` | See whose turn it is across projects. `--all` shows the queue and blocked cards. |
 | `handoff` | End a session with a pinned note that the next `next` prints first. |
 | `brief` | Print a card as the prompt for an agent you start, with its write set. |
 | `move` | Carry cards to another backlog, leaving stubs behind. |
@@ -202,6 +203,7 @@ Use the printed request ID for `REQUEST`. A question keeps the request open. Onl
 agenda mail associate REQUEST T-1 --office studio --dir library/todo
 agenda mail say REQUEST --office studio --dir library/todo --body "Which input?"
 agenda office overview studio
+agenda office next studio
 agenda mail wait REQUEST --office studio --dir compiler/todo --activity
 agenda mail say REQUEST --office studio --dir compiler/todo --body "The empty string."
 agenda mail reply REQUEST --office studio --dir library/todo --body "Checked. It returns an empty list."
@@ -211,6 +213,13 @@ agenda mail wait REQUEST --office studio --dir compiler/todo
 The request stays on `compiler:T-1`. The library team can find it from its own `T-1`,
 even after answering. The office overview counts conversations and unanswered requests
 separately. It also reports clarifications, human checks and the last known backup status.
+
+Try `agenda office next studio` after each message. When the library asks which input
+to test, the compiler team has the next turn. Once it supplies the example, the turn
+returns to the library team, which has owed the final answer throughout.
+Use `--project library` to focus on one team or `--all` to
+see the queue and what's blocked. Reading the queue never claims a card or acknowledges mail.
+See [how Agenda orders turns](docs/TASKS.md#whose-turn-is-it).
 
 ### Private links and dependencies
 

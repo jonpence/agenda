@@ -296,6 +296,7 @@ is replaced (`agenda edit N-4 --no-pin`). Annotations are never deleted: they ar
 | `notes [ID] [--full]` | The annotations, pinned first, or those naming a card. |
 | `decisions [--open]` | Every decision record: id, how many open cards name it, title, path, what it left open; `--open` only what is still open, less the lines since settled (5.5). |
 | `office` | Connect projects to an optional local Post Office (5.10). |
+| `office next NAME [--project ALIAS] [--all]` | [Find the next turn across projects](#whose-turn-is-it). |
 | `mail` | Send and answer requests in a local mailbox shared across worktrees (5.8). |
 | `stale [--all] [--min-lines N]` | Open cards whose files changed since the card was last edited (5.7). |
 | `state [--dry-run] [--from-home DIR]... [--floor ID]... [--repair]` | Preview or write counters and live claims for a Git backlog (5.6). |
@@ -964,6 +965,51 @@ Human checks come from connected worktrees. An unavailable checkout has an unkno
 and contributes nothing to `known_human_checks`. The backup fields use the last local
 sync information. This command does not contact the backup. Use `office doctor` to
 test reachability.
+
+#### Whose turn is it?
+
+Use `office next` from any directory to see the highest-ranked action across the office.
+
+```sh
+agenda office next studio
+agenda office next studio --project library
+agenda office next studio --all --format json
+```
+
+Each unanswered request contributes one turn, even when several cards refer to it. If
+the recipient asks a follow-up with `mail say`, the sender can clarify. The original
+recipient still owes the final reply. Each follow-up passes the turn to its addressee.
+Agenda follows the message chain without trying to interpret the text. A final reply
+ends that round. Later rounds in the same conversation have their own turns.
+
+Agenda recommends work in this order.
+
+1. Clarifications owed by request senders.
+2. Cards waiting for a person to verify a change.
+3. Requests awaiting a response from the original recipient.
+4. Ready prerequisites for other open cards.
+5. Other available work, including decisions reserved for people.
+
+Within each mail group the oldest current turn comes first. Within each card group,
+cards marked next lead, followed by the usual priority, creation date and card ID order.
+Project aliases break remaining card ties. A project filter selects the team that can
+act. Its prerequisites still show who is waiting across the whole office.
+
+The command uses registered checkouts and local claims. Active and claimed cards
+are already in progress. Blocked cards stay out of the recommendations. A missing,
+moved or dropped prerequisite or a cycle is reported for investigation. An unavailable
+project cannot take a turn here. Its pending requests remain in the office.
+A mail turn can still need attention while the associated card is blocked. Reading or
+answering mail never marks that card complete.
+
+JSON returns `actions`, the total number of available actions in `total`, `blocked`
+and `issues`. The default shows the first action. Use `--all` for the entire queue
+and all blocked cards. Blockers also appear when there is no available action.
+Mail actions identify the inbox, request, latest message and final responder. Card
+actions identify the project and card. `needed_by` lists direct dependents, which
+may have other prerequisites too. No message bodies, claim details or checkout paths
+are included. Treat the identifiers as private. Asking for a recommendation does
+not claim work, mark notices seen, change project files or sync with a remote.
 
 #### Import and recovery
 

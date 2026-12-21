@@ -230,6 +230,9 @@ def execute(a):
     if a.action in ("sync", "disconnect-backup"):
         store = open_store(a.office)
         return office_sync.sync(store, a.prefer) if a.action == "sync" else office_sync.disconnect(store)
+    if a.action == "next":
+        from .office_next import recommend
+        return recommend(open_store(a.office), project=a.project, show_all=a.all)
     if a.action == "overview":
         from .office_overview import overview
         return overview(open_store(a.office))
@@ -281,6 +284,9 @@ def cmd(a):
     result = execute(a)
     if cli.FMT == "json":
         cli.print_json(result)
+    elif a.action == "next":
+        from .office_next import render
+        print(render(result, markdown=cli.FMT == "markdown"))
     else:
         for row in result if isinstance(result, list) else [result]:
             print("  ".join(f"{k}={v}" for k, v in row.items()))
@@ -322,6 +328,9 @@ def commands(sub_parser):
     command("list", "list initialized offices")
     command("status", "inspect local history and commit status")
     command("overview", "summarize requests, clarifications, human checks and backup health")
+    p = command("next", "recommend whose turn it is without claiming work or acknowledging mail")
+    p.add_argument("--project", metavar="ALIAS", help="only actions for this project")
+    p.add_argument("--all", action="store_true", help="show every available action and blocked card")
     for action in ("link", "unlink"):
         p = command(action, f"{action} a local card and another project's card privately")
         p.add_argument("card", metavar="ID")
