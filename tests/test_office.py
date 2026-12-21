@@ -1,6 +1,7 @@
 """Walkthrough and local recovery checks for the optional post office."""
 import json
 import os
+import shlex
 from pathlib import Path
 import subprocess
 
@@ -99,6 +100,23 @@ def test_two_project_notifications_and_late_registration(run):
     run("office", "seen", "studio", req["id"], "--subscriber", "second", at="library")
     assert run("office", "status", "studio")["pending_commit"] == 0
     assert not (Path(os.environ["AGENDA_HOME"]) / "mail").exists()
+
+
+def test_walkthrough_uses_the_documented_commands(organization, capsys):
+    readme = Path(cli.__file__).parents[1] / "README.md"
+    example = readme.read_text(encoding="utf8").split("### Cross-project correspondence")[1].split("### ")[0]
+    request = ""
+    for line in example.splitlines():
+        if not line.startswith("agenda "):
+            continue
+        args = shlex.split(line.replace("REQUEST", request))[1:]
+        status = cli.main(args)
+        out, err = capsys.readouterr()
+        assert status == 0, (args, err)
+        if args[:2] == ["mail", "send"]:
+            request = next(iter(office.open_store("studio").messages))
+            assert request in out
+    assert request and "empty list" in out
 
 
 def test_redirected_state_and_multiple_matching_clones(organization, run, monkeypatch, tmp_path):

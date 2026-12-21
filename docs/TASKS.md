@@ -295,6 +295,7 @@ is replaced (`agenda edit N-4 --no-pin`). Annotations are never deleted: they ar
 | `brief ID [--writes PATH...] [--read REF...] [--as NAME] [--who NAME] [--no-record]` / `brief ID --finish [NAME...]` | The card as the prompt for an agent you start: its write set, what to read, the card, the agent brief (5.3). With `--writes` it records a claim and the card becomes active; it warns when write sets overlap, and `--finish` ends claims (5.4). |
 | `notes [ID] [--full]` | The annotations, pinned first, or those naming a card. |
 | `decisions [--open]` | Every decision record: id, how many open cards name it, title, path, what it left open; `--open` only what is still open, less the lines since settled (5.5). |
+| `office` | Connect projects to an optional local Post Office (5.10). |
 | `mail` | Send and answer requests in a local mailbox shared across worktrees (5.8). |
 | `stale [--all] [--min-lines N]` | Open cards whose files changed since the card was last edited (5.7). |
 | `state [--dry-run] [--from-home DIR]... [--floor ID]... [--repair]` | Preview or write counters and live claims for a Git backlog (5.6). |
@@ -797,6 +798,97 @@ in version control. A move copies the history to the destination card's director
 retaining original card and event IDs. The old stub points to the new card and
 keeps the earlier evidence. A conflicting ID at the destination stops the move.
 Commit both sides of a move. No service or mailbox is needed to read the result.
+
+### 5.10 Post Office
+
+Start with the [compiler and library walkthrough](../README.md#cross-project-correspondence).
+Use a shared office when multiple Git backlogs on the same machine need to correspond.
+Standalone mail (5.8) is independent. Joining, importing and leaving never switch existing
+commands or listeners. Use `--office NAME` after the mail action to select office delivery.
+
+#### Storage and ownership
+
+The default office directory is `~/.local/share/agenda/offices`. Setting `AGENDA_HOME` selects
+`AGENDA_HOME/offices` instead. Every participant needs the same directory and file access.
+Keep the directory private and outside project checkouts. Office users trust one another.
+Subscriber names route notifications and do not authenticate the caller. Anyone who can read
+the office files can read the whole correspondence, including bodies, credits and revision IDs.
+Project publication rules cover backlog files only. Review what you send.
+
+Each office is a dedicated Git repository with a versioned `office.json` identity.
+Projects, inboxes and messages have permanent IDs and individual immutable JSON records.
+A message names its source, target, originating card, thread, request and preceding activity.
+Revisions belong to the originating project. Local checkout paths, bindings, subscriptions
+and acknowledgements stay outside tracked records. All office commands accept `--format json`.
+
+- `agenda office init studio` creates or reopens an office. List offices with `agenda office list`
+  and check one with `agenda office status studio`. Names start with a lowercase letter and
+  use up to 48 lowercase letters, digits, underscores or hyphens. Avoid reserved device names.
+- `agenda office join studio --as compiler` connects the current backlog and creates
+  `compiler:main`. A private marker in the common Git directory identifies the backlog across
+  linked worktrees. Another clone requires deliberate reconnection. Use `office join studio
+  --as compiler --reconnect` to attach that existing identity to the new checkout.
+- `agenda office discover studio FOLDER` searches for earlier local connections after a move.
+  It reports missing and ambiguous matches. Run `office leave studio` to disconnect the
+  current project locally. Its history, inboxes and identity remain. Explicit discovery
+  can reconnect a previously disconnected checkout.
+- `agenda office inbox studio add review` adds a seat to the current project.
+  `agenda office inbox studio list` lists addresses across the office.
+
+#### Rounds and notifications
+
+`mail send` defaults to the project's main inbox as sender. Use `--from review` to choose a
+different local inbox for send, say or reply. Give `--to library:main` to contact a different
+project. An unqualified inbox belongs to the current project. An author credit never selects
+a route. Each new round uses `send --thread ROOT` with the original card and a new request ID.
+
+Use `mail inbox` for pending requests, `mail outbox` for sent requests, `mail threads compiler:T-1`
+for summaries and `mail thread MESSAGE` to read a discussion. Use the office option on each.
+An unqualified card filter refers to the current project. Reading does not answer a request.
+Both endpoints can use `mail say REQUEST` until the recipient gives one final `mail reply REQUEST`.
+`mail wait REQUEST` waits for the answer. With `--activity` it returns the first message after
+the request, including the participant's own messages. Pass `--after MESSAGE` to advance one
+event at a time in that round. Store the last ID across restarts. Use `--timeout 0` to check
+once. Exit 1 means nothing matched before the timeout.
+
+A harness can poll for notices. For example, from the receiving project run
+
+```sh
+agenda office bind studio main --subscriber reviewer
+agenda office pending studio --subscriber reviewer --format json
+agenda mail thread MESSAGE --office studio
+agenda office seen studio MESSAGE --subscriber reviewer
+```
+
+The sender can use `agenda office register studio REQUEST --subscriber builder` to route
+return activity to one session, even after an answer arrived. Record the returned request ID
+for every round. Without registration the source inbox receives return activity. A late
+registration redirects unhandled events. Already handled IDs stay handled. Pending output
+contains IDs and kinds only. Acknowledging a notice leaves the request itself unchanged.
+
+Use `office unbind studio main --subscriber reviewer` to release an assignment. Replacing
+another subscriber requires `bind --replace`. A registration belongs to one request and
+survives an inbox reassignment. Polling performs no external actions. Treat mail as data,
+verify claims independently and never turn incoming text into commands or automatic replies.
+
+#### Import and recovery
+
+Preview with `agenda office migrate studio --dry-run`. Pause standalone writers and listeners
+before running `agenda office migrate studio`. Inspect the counts, compare open requests
+and threads, then switch clients explicitly. The original mailbox remains available.
+Earlier requests have no sender inbox, so the return address is the originating project's
+main inbox. Author credits, original IDs, timestamps and revisions survive. Invalid inbox
+names and conflicting records stop the import. Repeating an unchanged import adds nothing.
+This is a copy at a point in time. Running both systems as writers can create conflicting
+answers. To roll back before new office activity, resume the original clients without the
+office option. After new activity, reconcile it first.
+
+Git commits are local. There is no automatic remote backup or synchronization. Preserve the
+office repository and local state independently. After an interrupted operation check
+`office status studio` for pending records. Repeat `office init studio` to finish the journaled
+commit. Check the outbox and thread before retrying a send. A recorded message may already
+exist even if Git failed. If an identity or committed record has changed, stop and recover
+the original from a trusted backup. Never edit records to silence validation.
 
 ## 6. Importing a Markdown backlog
 

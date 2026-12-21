@@ -8,6 +8,7 @@ the standard library.
 | What do you need? | Start here | Where the information lives |
 |---|---|---|
 | Coordinate agents in linked worktrees | [Shared numbers and claims](#several-agents-at-once) | Local files under the common Git directory |
+| Discuss work across repositories on one machine | [Post Office](#cross-project-correspondence) | A separate local Git repository |
 | Find changes ready to try | [Human checks](#waiting-for-a-person-to-try-a-change) | The card's status, instructions and Notes |
 | See what was reviewed and what changed | [Review history](#review-history-that-travels-with-a-card) | Markdown events in `todo/reviews/ID/` |
 
@@ -163,6 +164,7 @@ What, why, where to start.
 | `annotate`, `notes` | Write and list notes that span several cards: how they interact, where to start. |
 | `review` | Read review rounds, compare revisions or append evidence. |
 | `mail` | Send requests between worktrees, wait for answers and recover a card's correspondence. |
+| `office` | Connect local Git projects and exchange messages using `mail` with `--office NAME`. |
 | `handoff` | End a session with a pinned note that the next `next` prints first. |
 | `brief` | Print a card as the prompt for an agent you start, with its write set. |
 | `move` | Carry cards to another backlog, leaving stubs behind. |
@@ -179,6 +181,34 @@ and `--body-file` for a file. Card descriptions, notes and human check steps als
 Exit codes: 0 done; 1 `check` found problems or a mail wait timed out; 2 a usage error, or no backlog.
 
 ## 4. Scenarios
+
+### Cross-project correspondence
+
+The optional Post Office lets two projects discuss a request while keeping separate backlogs.
+From the parent directory of two Git repositories with Agenda backlogs, try the following.
+The compiler backlog should already have a card named `T-1`.
+
+```sh
+agenda office init studio
+agenda office join studio --as compiler --dir compiler/todo
+agenda office join studio --as library --dir library/todo
+agenda mail send T-1 --office studio --dir compiler/todo --to library:main --body "Check the new input."
+agenda mail inbox main --office studio --dir library/todo
+```
+
+Use the printed request ID for `REQUEST`. A question keeps the request open. Only a final reply resolves it.
+
+```sh
+agenda mail say REQUEST --office studio --dir library/todo --body "Which input?"
+agenda mail wait REQUEST --office studio --dir compiler/todo --activity
+agenda mail say REQUEST --office studio --dir compiler/todo --body "The empty string."
+agenda mail reply REQUEST --office studio --dir library/todo --body "Checked. It returns an empty list."
+agenda mail wait REQUEST --office studio --dir compiler/todo
+```
+
+Office records are automatically committed **locally**. No remote or backup is configured.
+Omitting `--office` keeps using standalone mail, including after joining an office.
+See the [manual](docs/TASKS.md#510-post-office) for notification routing, migration and recovery.
 
 ### A review across worktrees
 
@@ -438,6 +468,8 @@ another program through a `Host`. The [design decisions](docs/proposals.md) expl
 shared state, human checks and tracked reviews work this way.
 
 ## 7. Working on agenda
+
+If other sessions are using an editable install, follow the [isolated development guide](docs/DEVELOPMENT.md).
 
 ```bash
 python -m pip install -e .[dev]
