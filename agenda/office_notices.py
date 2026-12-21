@@ -1,0 +1,104 @@
+"""Pull-only, machine-local office notices. A subscriber name is a route, never a credential."""
+import re
+from contextlib import contextmanager
+from pathlib import Path
+
+from . import state
+from .office_mail import _chain, _order
+from .office_store import OfficeError
+
+
+def _subscriber(name):
+    return isinstance(name, str) and re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", name)
+
+
+def _recipient(message, messages, local):
+    if message["request"]:
+        request = messages[message["request"]]
+        if message["target"] == request["source"] and request["id"] in local["routes"]:
+            return local["routes"][request["id"]]
+    return local["bindings"].get(message["target"])
+
+
+class Notices:
+    """Derive recipients at read time. Unseen events follow a new binding or a late registration.
+    Once handled, an event never reappears even if responsibility changes or clocks disagree.
+    """
+
+    def __init__(self, store, home):
+        self.store = store
+        path = Path(home, "notices", store.id + ".json").resolve()
+        if path.is_relative_to(store.root.resolve()):
+            raise OfficeError("Keep local notices outside the office repository")
+        self.path = str(path)
+
+    @contextmanager
+    def _state(self, occupant, write=True):
+        if not _subscriber(occupant):
+            raise OfficeError("Expected a lowercase subscriber name of up to 64 letters, digits, - or _")
+        try:
+            with state.locked(self.path):
+                self.store.reload()
+                local = state.read(self.path, "notices", dict, shared=True)
+                if local is None:
+                    local = dict(office=self.store.id, bindings={}, routes={}, seen={})
+                if (local.get("office") != self.store.id
+                        or any(not isinstance(local.get(key), dict)
+                               or not all(re.fullmatch("[0-9a-f]{32}", k) and _subscriber(v)
+                                          for k, v in local[key].items())
+                               for key in ("bindings", "routes", "seen"))):
+                    raise OfficeError("Invalid local notice state")
+                yield local
+                if write:
+                    state.write(self.path, {"notices": local}, shared=True)
+        except (state.StateError, OSError) as exc:
+            raise OfficeError("Cannot access local notice state") from exc
+
+    def bind(self, inbox_id, occupant, replace=False):
+        with self._state(occupant) as local:
+            if inbox_id not in self.store.inboxes:
+                raise OfficeError("Unknown inbox")
+            if not replace and local["bindings"].get(inbox_id, occupant) != occupant:
+                raise OfficeError("Inbox already bound. Explicitly replace its subscriber to take over")
+            local["bindings"][inbox_id] = occupant
+
+    def unbind(self, inbox_id, occupant):
+        with self._state(occupant) as local:
+            if local["bindings"].get(inbox_id) != occupant:
+                raise OfficeError("Inbox is not bound to this subscriber")
+            del local["bindings"][inbox_id]
+
+    def register(self, request_id, occupant):
+        with self._state(occupant) as local:
+            if self.store.messages.get(request_id, {}).get("kind") != "request":
+                raise OfficeError("Expected a request ID")
+            if local["routes"].setdefault(request_id, occupant) != occupant:
+                raise OfficeError("Request already registered to another subscriber")
+
+    def pending(self, occupant):
+        with self._state(occupant, write=False) as local:
+            records = self.store.messages
+            requests = sorted((m for m in records.values() if m["kind"] == "request"), key=_order)
+            successors = {m["previous"]: m for m in records.values() if m["previous"]}
+            answered = {m["request"] for m in records.values() if m["kind"] == "reply"}
+            notices = []
+            for request in requests:
+                for event in _chain(request, successors):
+                    ident = event["id"]
+                    if ident in answered or ident in local["seen"]:
+                        continue
+                    if _recipient(event, records, local) == occupant:
+                        notices.append(dict(id=ident, request=request["id"], kind=event["kind"]))
+            return notices
+
+    def seen(self, occupant, ids):
+        """Check the entire set before acknowledging, even if the recipient just answered the request."""
+        if not ids:
+            raise OfficeError("Expected notice IDs")
+        with self._state(occupant) as local:
+            records = self.store.messages
+            for ident in ids:
+                event = records.get(ident)
+                if not event or local["seen"].get(ident, _recipient(event, records, local)) != occupant:
+                    raise OfficeError("Unknown notice for this subscriber")
+                local["seen"][ident] = occupant

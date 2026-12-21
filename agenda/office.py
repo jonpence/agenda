@@ -220,6 +220,9 @@ def execute(a):
     if a.action == "migrate":
         from .office_mail import migrate
         return migrate(store, project, cli._mailbox(B)[0], a.dry_run)
+    return notices(office, a)
+
+
 def cmd(a):
     from . import cli
     result = execute(a)
@@ -252,3 +255,40 @@ def commands(sub_parser):
     p.add_argument("operation", choices=["add", "list"])
     p.add_argument("name", nargs="?")
     command("migrate", "import an idle legacy mailbox without switching listeners").add_argument("--dry-run", action="store_true")
+    for name in ("bind", "unbind", "register", "pending", "seen"):
+        p = command(name, "manage local pull notifications for an office participant")
+        p.add_argument("--subscriber", required=True)
+        if name in ("bind", "unbind"):
+            p.add_argument("address")
+        if name == "bind":
+            p.add_argument("--replace", action="store_true")
+        if name == "register":
+            p.add_argument("request")
+        if name == "seen":
+            p.add_argument("ids", nargs="+")
+
+
+def notices(office, a):
+    from .office_notices import Notices
+    routes = Notices(office.store, home() / ".local")
+    user = a.subscriber
+    if a.action == "bind":
+        routes.bind(office.local(a.address), user, a.replace)
+    elif a.action == "unbind":
+        routes.unbind(office.local(a.address), user)
+    elif a.action == "register":
+        record = office.store.messages.get(a.request)
+        if not record or office.store.inboxes[record["source"]]["project"] != office.project:
+            raise OfficeError("Expected a request sent from this project")
+        routes.register(a.request, user)
+    else:
+        def local_event(ident):
+            event = office.store.messages.get(ident)
+            return event and office.store.inboxes[event["target"]]["project"] == office.project
+
+        if a.action == "pending":
+            return [n for n in routes.pending(user) if local_event(n["id"])]
+        if not all(map(local_event, a.ids)):
+            raise OfficeError("Expected this project's notice IDs")
+        routes.seen(user, a.ids)
+    return dict(action=a.action, subscriber=user)
