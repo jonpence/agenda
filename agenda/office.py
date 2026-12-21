@@ -205,6 +205,18 @@ def execute(a):
         if a.action == "discover":
             return discover(store, a.folder)
         return _summary(a.office, store)
+    B = cli._load(a)
+    office = connected(B, a.office)
+    store, project = office.store, office.project
+    if a.action == "inbox":
+        if a.operation == "add":
+            if not a.name:
+                raise OfficeError("Specify an inbox name")
+            with store.transaction():
+                _add_inbox(store, project, a.name)
+        elif a.name:
+            raise OfficeError("List takes no inbox name")
+        return [dict(id=i, address=office.label(i)) for i in sorted(store.inboxes, key=office.label)]
 def cmd(a):
     from . import cli
     result = execute(a)
@@ -233,3 +245,6 @@ def commands(sub_parser):
     p.add_argument("--reconnect", action="store_true", help="explicitly attach an existing project identity here")
     command("leave", "disconnect this checkout without removing correspondence")
     command("discover", "find relocated Git backlogs by local identity").add_argument("folder")
+    p = command("inbox", "list addresses or create a local inbox")
+    p.add_argument("operation", choices=["add", "list"])
+    p.add_argument("name", nargs="?")
