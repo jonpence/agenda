@@ -217,6 +217,9 @@ def execute(a):
         elif a.name:
             raise OfficeError("List takes no inbox name")
         return [dict(id=i, address=office.label(i)) for i in sorted(store.inboxes, key=office.label)]
+    if a.action == "migrate":
+        from .office_mail import migrate
+        return migrate(store, project, cli._mailbox(B)[0], a.dry_run)
 def cmd(a):
     from . import cli
     result = execute(a)
@@ -248,3 +251,4 @@ def commands(sub_parser):
     p = command("inbox", "list addresses or create a local inbox")
     p.add_argument("operation", choices=["add", "list"])
     p.add_argument("name", nargs="?")
+    command("migrate", "import an idle legacy mailbox without switching listeners").add_argument("--dry-run", action="store_true")
