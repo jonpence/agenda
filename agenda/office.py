@@ -227,6 +227,9 @@ def execute(a):
     if a.action in ("sync", "disconnect-backup"):
         store = open_store(a.office)
         return office_sync.sync(store, a.prefer) if a.action == "sync" else office_sync.disconnect(store)
+    if a.action == "overview":
+        from .office_overview import overview
+        return overview(open_store(a.office))
     if a.action == "reconnect":
         from .office_projects import recover
         return recover(open_store(a.office), a.projects, a.source)
@@ -315,6 +318,7 @@ def commands(sub_parser):
         "--repair", action="store_true", help="finish pending commits and repair verified local indexes")
     command("list", "list initialized offices")
     command("status", "inspect local history and commit status")
+    command("overview", "summarize requests, clarifications, human checks and backup health")
     for action in ("link", "unlink"):
         p = command(action, f"{action} a local card and another project's card privately")
         p.add_argument("card", metavar="ID")
