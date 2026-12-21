@@ -118,3 +118,16 @@ def destination(*, github=None, remote=None, trust=False, backup=False, create=F
     if trust is not True:
         raise OfficeError("Unverifiable destination requires explicit trust")
     return dict(url=url, provider="external", identity="", trust=True, backup=backup is True)
+
+
+def verify(config, publishing=False):
+    """Reclassify stored URLs and recheck private visibility and pinned identity before every push."""
+    if (not isinstance(config, dict) or config.keys() != _CONFIG or not isinstance(config["url"], str)
+            or type(config["backup"]) is not bool or type(config["trust"]) is not bool):
+        raise OfficeError("Invalid office destination settings")
+    if publishing and not config["backup"]:
+        raise OfficeError("Publishing requires explicit backup consent")
+    current = destination(remote=config["url"], trust=config["trust"], backup=config["backup"])
+    if current != config:
+        raise OfficeError("Office destination changed. Verify the repository before reconnecting")
+    return current["url"]
