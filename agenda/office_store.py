@@ -1,6 +1,15 @@
 """Immutable office records. Git keeps history, a private journal covers interrupted commits."""
+import hashlib
+import json
+import os
 import re
+import subprocess
+from contextlib import contextmanager
 from datetime import UTC, datetime
+from pathlib import Path
+from uuid import uuid4
+
+from . import state
 
 
 class OfficeError(Exception):
@@ -80,3 +89,177 @@ def validate(projects, inboxes, messages):
             while current in following:
                 current = following.pop(current)
     _require(not following, "Cycle in conversation")
+
+
+def _write(stream, record):
+    stream.reconfigure(newline="\n")
+    stream.write(json.dumps(record, sort_keys=True, indent=2, ensure_ascii=False) + "\n")
+
+
+def _read(path, data=None):
+    try:
+        return json.loads(path.read_bytes() if data is None else data)
+    except (ValueError, RecursionError):
+        raise OfficeError("Invalid office JSON") from None
+
+
+def _blob(data, oid):
+    # Git's tree names the exact bytes. Accept a checkout with native line endings.
+    digest = hashlib.sha256 if len(oid) == 64 else hashlib.sha1
+    return digest(b"blob %d\0" % len(data) + data).hexdigest()
+
+
+class Store:
+    """One dedicated local Git repository. Only the writer holding the office lock may append."""
+
+    def __init__(self, root, create=False):
+        self.root = Path(root).absolute()
+        self.id = None
+        self._committed = {}
+        self._writing = False
+        self._journal = self.root / ".git" / "agenda-pending.json"
+        _require(not self.root.is_symlink() and not self._journal.parent.is_symlink(), "Invalid office root")
+        if not create:
+            _require(self._journal.parent.is_dir(), "Office has not been initialized")
+        with self._lock():
+            if create:
+                self._initialize()
+            self._load()
+            if create:
+                self._commit()
+
+    @contextmanager
+    def _lock(self):
+        try:
+            with state.locked(str(self.root) + ".office"):
+                yield
+        except OSError as exc:
+            raise OfficeError("Cannot access office files") from exc
+
+    def _git(self, *args, data=None, optional=False):
+        # A caller may be in a hook with its own repository and index selected.
+        env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
+        env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_ALLOW_PROTOCOL="",
+                   GIT_CEILING_DIRECTORIES=str(self.root.parent))
+        result = subprocess.run(["git", "-c", "core.autocrlf=false", "-c", "core.longpaths=true",
+                                 "-c", "core.hooksPath=" + os.devnull, "-c", "commit.gpgSign=false",
+                                 "-c", "user.name=Agenda", "-c", "user.email=agenda@example.invalid", *args],
+                                cwd=self.root, env=env, input=data, capture_output=True)
+        if result.returncode and not optional:
+            raise OfficeError(f"Office git {args[0]} failed")
+        return result.stdout
+
+    def _initialize(self):
+        self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if (self.root / "office.json").exists():
+            return
+        # The marker precedes Git so an interrupted init can resume without adopting an unrelated repository.
+        marker = self.root / ".agenda-initializing"
+        if not any(self.root.iterdir()):
+            state.write(str(marker), {"schema": 1, "id": uuid4().hex})
+        if not self._journal.exists():
+            _require(marker.is_file() and all(p.name in (marker.name, ".git") for p in self.root.iterdir()),
+                     "Refusing to initialize a nonempty directory")
+            self._git("init", "-q", "-b", "main")
+            state.write(str(self._journal), {"office.json": _read(marker)})
+        marker.unlink(missing_ok=True)
+
+    def _load(self):
+        git = self.root / ".git"
+        _require(git.is_dir() and not git.is_symlink() and not self.root.is_symlink(), "Missing office Git repository")
+        _require(self._git("symbolic-ref", "--short", "HEAD").strip() == b"main", "Office must be on main")
+        self._pending = _read(self._journal) if self._journal.exists() else {}
+        _require(isinstance(self._pending, dict), "Invalid office journal")
+        files = {}
+        if "office.json" not in self._pending or self._git("rev-parse", "--verify", "-q", "HEAD", optional=True):
+            for line in self._git("ls-tree", "-r", "-z", "HEAD").split(b"\0"):
+                if not line:
+                    continue
+                info, raw = line.split(b"\t", 1)
+                name = raw.decode("utf8", "replace")
+                if name == "office.json" or _RECORD.fullmatch(name):
+                    mode, _, oid = info.decode("ascii").split()
+                    _require(mode == "100644", "Invalid office record mode")
+                    files[name] = oid
+            _require("office.json" in files, "Missing committed office identity")
+        _require(self._committed.items() <= files.items(), "Committed office history changed")
+        for group in _GROUPS:
+            folder = self.root / group
+            _require(not folder.is_symlink(), "Invalid office folder")
+            for path in folder.glob("*.json"):
+                key = f"{group}/{path.name}"
+                _require(key in files or key in self._pending, "Unexpected office record")
+        records = {group: {} for group in _GROUPS}
+        identity = None
+        for name in sorted(files.keys() | self._pending.keys()):
+            match = _RECORD.fullmatch(name)
+            _require(name == "office.json" or match, "Invalid office record path")
+            path = self.root / name
+            _require(not path.is_symlink(), "Invalid office file")
+            if name in files:
+                data = path.read_bytes().replace(b"\r\n", b"\n")
+                _require(_blob(data, files[name]) == files[name], "Changed office record")
+                item = _read(path, data)
+                if name in self._pending:
+                    _require(item == self._pending.pop(name), "Conflicting office journal")
+            else:
+                item = self._pending[name]
+                _require(not path.exists() or _read(path) == item, "Changed pending record")
+            if match:
+                records[match[1]][match[2]] = item
+            else:
+                _require(isinstance(item, dict) and item.keys() == {"schema", "id"}
+                         and type(item["schema"]) is int and item["schema"] == 1 and isinstance(item["id"], str)
+                         and _ID.fullmatch(item["id"]), "Invalid office identity or unsupported schema")
+                identity = item["id"]
+        _require(identity and self.id in (None, identity), "Missing or changed office identity")
+        validate(**records)
+        self.id = identity
+        self._committed = files
+        self.projects, self.inboxes, self.messages = (records[group] for group in _GROUPS)
+
+    def reload(self):
+        with self._lock():
+            self._load()
+        return self
+
+    def pending(self):
+        return len(self._pending)
+
+    @contextmanager
+    def transaction(self):
+        with self._lock():
+            self._load()
+            self._writing = True
+            try:
+                yield self
+                validate(self.projects, self.inboxes, self.messages)
+                self._commit()
+            except BaseException:
+                self._load()
+                raise
+            finally:
+                self._writing = False
+
+    def add(self, group, record):
+        _require(self._writing and group in _GROUPS and isinstance(record, dict)
+                 and isinstance(record.get("id"), str) and _ID.fullmatch(record["id"]), "Invalid append")
+        ident = record["id"]
+        collection = getattr(self, group)
+        _require(ident not in collection, "Duplicate office record")
+        collection[ident] = self._pending[f"{group}/{ident}.json"] = record.copy()
+
+    def _commit(self):
+        if self._pending:
+            state.write(str(self._journal), self._pending)
+            for name, record in self._pending.items():
+                path = self.root / name
+                path.parent.mkdir(exist_ok=True)
+                if not state.publish(path, lambda f, r=record: _write(f, r)):
+                    _require(_read(path) == record, "Office record collision")
+            paths = b"".join(name.encode("ascii") + b"\0" for name in self._pending)
+            spec = ("--pathspec-from-file=-", "--pathspec-file-nul")
+            self._git("add", "-f", *spec, data=paths)
+            self._git("commit", "--only", "-qm", "Record office correspondence", *spec, data=paths)
+            self._pending.clear()
+        self._journal.unlink(missing_ok=True)
