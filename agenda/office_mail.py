@@ -139,7 +139,8 @@ def _convert(store, project, original):
                               source=recipient if request else sender, target=sender if request else recipient)
         if ident in store.messages and store.messages[ident] != records[ident]:
             raise OfficeError("Message ID conflicts with existing correspondence")
-    validate(store.projects, store.inboxes | additions, store.messages | records, store.resolutions)
+    validate(store.projects, store.inboxes | additions, store.messages | records, store.resolutions,
+             store.links, store.removals)
     return additions, records
 
 

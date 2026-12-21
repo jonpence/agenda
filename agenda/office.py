@@ -246,6 +246,9 @@ def execute(a):
             office_sync.automatic(store)
         return _summary(a.office, store)
     B = cli._load(a)
+    if a.action in ("link", "unlink"):
+        from .office_cards import link_cards
+        return link_cards(a, B)
     office = connected(B, a.office)
     store, project = office.store, office.project
     if a.action == "inbox":
@@ -312,6 +315,10 @@ def commands(sub_parser):
         "--repair", action="store_true", help="finish pending commits and repair verified local indexes")
     command("list", "list initialized offices")
     command("status", "inspect local history and commit status")
+    for action in ("link", "unlink"):
+        p = command(action, f"{action} a local card and another project's card privately")
+        p.add_argument("card", metavar="ID")
+        p.add_argument("other", metavar="ALIAS:ID")
     p = command("join", "connect the current Git backlog and create its main inbox")
     p.add_argument("--as", dest="alias", required=True)
     p.add_argument("--reconnect", action="store_true", help="explicitly attach an existing project identity here")

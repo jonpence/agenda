@@ -849,6 +849,13 @@ changes. Agenda checks the private marker, repository location and recorded hist
 when available. A missing checkout never falls back to a local card. JSON keeps the original
 `id` and adds `project` and `qualified_id`. Filters on a list apply to the selected project.
 
+To record a two-way reference, use `agenda office link studio T-1 library:T-1`.
+Inspect either end with `show --office studio`. The reference lives in the private office
+and follows project identity across relocation. It shows the other card's current status,
+or reports a missing card or unavailable project. Both tracked cards stay unchanged.
+`agenda office unlink studio T-1 library:T-1` retires the reference even if the other
+checkout is offline. History retains the original record. Repeating a link is harmless.
+
 #### Rounds and notifications
 
 `mail send` defaults to the project's main inbox as sender. Use `--from review` to choose a

@@ -18,8 +18,9 @@ class OfficeError(Exception):
 
 _ID = re.compile("[0-9a-f]{32}")
 _NAME = re.compile("[a-z][a-z0-9_-]{0,47}")
-_GROUPS = ("projects", "inboxes", "messages", "resolutions")
-_RECORD = re.compile(r"(projects|inboxes|messages|resolutions)/([0-9a-f]{32})\.json")
+_GROUPS = ("projects", "inboxes", "messages", "resolutions", "links", "removals")
+_RECORD = re.compile(r"(" + "|".join(_GROUPS) + r")/(" + _ID.pattern + r")\.json")
+_CARD = re.compile(r"[A-Z][A-Za-z]*-\d+")
 _FIELDS = "id thread request kind card source target who body base head time previous"
 
 
@@ -36,7 +37,7 @@ def _fields(records, keys):
                  and item["id"] == key and _ID.fullmatch(key), "Invalid office record fields or identity")
 
 
-def validate(projects, inboxes, messages, resolutions=None):
+def validate(projects, inboxes, messages, resolutions=None, links=None, removals=None):
     """Validate the entire proposed graph independently of file order or clock order."""
     # Older projects have no Git fingerprints. Never infer a checkout from its alias.
     for key, record in projects.items():
@@ -64,7 +65,7 @@ def validate(projects, inboxes, messages, resolutions=None):
             utc = datetime.fromisoformat(m["time"]).tzinfo == UTC
         except ValueError:
             utc = False
-        _require(utc and m["body"].strip() and re.fullmatch(r"[A-Z][A-Za-z]*-\d+", m["card"])
+        _require(utc and m["body"].strip() and _CARD.fullmatch(m["card"])
                  and bool(m["base"]) == bool(m["head"]) and m["source"] in inboxes and m["target"] in inboxes,
                  "Invalid office message")
     # Explicit reconciliation retains the losing reply unchanged. Each decision
@@ -82,6 +83,7 @@ def validate(projects, inboxes, messages, resolutions=None):
             _require(ident not in seen, "Contradictory answer decisions")
             seen.add(ident)
             ident = resolutions[ident]["accepted"]
+    participants = {}
     following = {}
     for m in messages.values():
         root = messages.get(m["thread"])
@@ -91,6 +93,8 @@ def validate(projects, inboxes, messages, resolutions=None):
             _require(not m["request"] and not m["previous"]
                      and inboxes[m["source"]]["project"] == inboxes[root["source"]]["project"],
                      "Invalid request or source project")
+            participants.setdefault(m["thread"], set()).update(
+                inboxes[m[endpoint]]["project"] for endpoint in ("source", "target"))
             continue
         request = messages.get(m["request"])
         _require(request and request["kind"] == "request"
@@ -113,6 +117,24 @@ def validate(projects, inboxes, messages, resolutions=None):
             while current in following:
                 current = following.pop(current)
     _require(not following, "Cycle in conversation")
+
+    # Links use stable identities. A checkout is only needed to inspect current card state.
+    links = {} if links is None else links
+    removals = {} if removals is None else removals
+    _fields(links, "id kind project card peer other")
+    _fields(removals, "id")
+    _require(removals.keys() <= links.keys(), "Removal references an unknown link")
+    for link in links.values():
+        project, peer, other = link["project"], link["peer"], link["other"]
+        _require(project in projects and peer in projects and _CARD.fullmatch(link["card"]),
+                 "Unknown project or invalid local card in link")
+        if link["kind"] == "thread":
+            _require(other in participants and project in participants[other]
+                     and inboxes[messages[other]["source"]]["project"] == peer,
+                     "Expected a thread root, originating project and participating project")
+        else:
+            _require(link["kind"] in ("relates", "depends") and peer != project and _CARD.fullmatch(other),
+                     "Expected a cross-project card link")
 
 
 def _write(stream, record):
@@ -240,7 +262,8 @@ class Store:
         validate(**records)
         self.id = identity
         self._committed = files
-        self.projects, self.inboxes, self.messages, self.resolutions = (records[group] for group in _GROUPS)
+        for group, collection in records.items():
+            setattr(self, group, collection)
 
     def reload(self):
         with self._lock():
@@ -257,7 +280,7 @@ class Store:
             self._writing = True
             try:
                 yield self
-                validate(self.projects, self.inboxes, self.messages, self.resolutions)
+                validate(**{group: getattr(self, group) for group in _GROUPS})
                 self._commit()
             except BaseException:
                 self._load()

@@ -4,7 +4,7 @@ from subprocess import SubprocessError
 
 from . import cli, office, office_projects, state
 from .office_notices import Notices
-from .office_store import OfficeError
+from .office_store import OfficeError, _GROUPS
 from .publication import PublicationError
 
 
@@ -99,7 +99,7 @@ def diagnose(name, repair=False):
         store = office.open_store(name)
         # Validate append-only history as well as the current records checked by open_store.
         if store._git("log", "--format=", "--name-only", "--diff-filter=MDRT", "-m", "HEAD", "--",
-                      "office.json", "projects", "inboxes", "messages", "resolutions").strip():
+                      "office.json", *_GROUPS).strip():
             raise OfficeError("Changed historical records")
     except _ERRORS:
         return [_row("office", False, "Cannot verify office identity or history. Check the office name and access. "

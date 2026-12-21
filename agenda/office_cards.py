@@ -1,5 +1,6 @@
 """Resolve private project identities to verified, local checkout snapshots."""
 from pathlib import Path
+from uuid import uuid4
 
 from . import office, office_projects, state
 from .office_store import OfficeError
@@ -64,3 +65,72 @@ class Reader:
 
     def identity(self, node):
         return dict(project=self.alias(node[0]), qualified_id=self.label(node))
+
+    def active(self, kind):
+        return (link for key, link in self.store.links.items()
+                if link["kind"] == kind and key not in self.store.removals)
+
+    def require_card(self, node):
+        if node[1] not in self.backlog(node[0]).cards:
+            raise OfficeError(f"Unknown card {self.label(node)}")
+
+    def change(self, kind, source, target, remove):
+        """Collapse concurrent copies for display and retire every observed copy on removal."""
+        matches = [link for link in self.active(kind) if _matches(link, source, target)]
+        if remove:
+            for link in matches:
+                self.store.add("removals", dict(id=link["id"]))
+        elif not matches:
+            self.store.add("links", dict(id=uuid4().hex, kind=kind, project=source[0], card=source[1],
+                                         peer=target[0], other=target[1]))
+        return bool(matches) == remove
+
+    def relations(self, node):
+        peers = set()
+        for link in self.active("relates"):
+            source, target = endpoints(link)
+            if node in (source, target):
+                peers.add(target if node == source else source)
+        rows = []
+        for peer in sorted(peers, key=self.label):
+            try:
+                card = self.backlog(peer[0]).cards.get(peer[1])
+                status = card.status if card else "missing"
+            except OfficeError:
+                status = "unavailable"
+            rows.append(dict(card=self.label(peer), status=status))
+        return rows
+
+    def details(self, node):
+        return dict(office_links=self.relations(node))
+
+
+def details_text(details):
+    lines = [f"Related: {row['card']} ({row['status']})" for row in details["office_links"]]
+    return "\n\n" + "\n".join(lines) if lines else ""
+
+
+def endpoints(link):
+    return (link["project"], link["card"]), (link["peer"], link["other"])
+
+
+def _matches(link, source, target):
+    pair = endpoints(link)
+    return pair == (source, target) or (link["kind"] == "relates" and pair == (target, source))
+
+
+def link_cards(a, backlog):
+    from .office_sync import automatic
+    reader = Reader.here(backlog, a.office)
+    source = reader.local, a.card
+    target = reader.node(a.other)
+    if target[0] == reader.local:
+        raise OfficeError("Specify a card in another project as ALIAS:ID")
+    remove = a.action == "unlink"
+    with reader.store.transaction():
+        if not remove:
+            reader.require_card(source)
+            reader.require_card(target)
+        changed = reader.change("relates", source, target, remove)
+    automatic(reader.store)
+    return dict(action=a.action, card=reader.label(source), other=reader.label(target), changed=changed)

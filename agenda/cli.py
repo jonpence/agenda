@@ -1643,12 +1643,13 @@ def cmd_show(a):
         it = B.get(ident)
         note = it.id in B.notes
         events = [] if note else reviews.load(B.root, it.id)
+        details = reader.details(node) if reader and not note else {}
         if FMT == "json":
             data = note_json(it) if note else card_json(B, it, records=True)
             if events:
                 data["review"] = reviews.summary(events)
             if reader:
-                data.update(reader.identity(node))
+                data.update(reader.identity(node), **details)
             output.append(data)
             continue
         if FMT == "markdown":
@@ -1665,7 +1666,10 @@ def cmd_show(a):
         if events:
             text += f"\n\n{reviews.brief(reviews.summary(events))}\n{HOST.name} review {it.id}"
         if reader:
+            from .office_cards import details_text
             text = reader.label(node) + "\n" + text
+            if details:
+                text += details_text(details)
         output.append(text)
     if FMT == "json":
         return print_json(output)

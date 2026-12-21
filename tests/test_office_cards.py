@@ -53,3 +53,38 @@ def test_never_substitute_a_local_card_or_an_unverified_checkout(run, organizati
     assert "unavailable" in run("list", "--project", "library", *JSON, rc=2)
     root.rename(root.with_name("relocated"))
     assert "unavailable" in run("show", "T-1", "library:T-1", *JSON, rc=2)
+
+
+def test_private_links_resolve_in_both_directions_and_survive_relocation(run, organization, tmp_path):
+    paths = [organization[key] / "todo/T-1.md" for key in ("compiler", "library")]
+    before = [p.read_bytes() for p in paths]
+    args = ("office", "link", "studio", "T-1")
+    assert "changed=True" in run(*args, "library:T-1")
+    assert "changed=False" in run(*args, "compiler:T-1", at="library")
+    assert "compiler:T-1 (open)" in run("show", "T-1", "--office", "studio", at="library")
+    assert "library" not in run("show", "T-1")
+    assert [p.read_bytes() for p in paths] == before
+    moved = organization["library"].rename(tmp_path / "other")
+    assert "unavailable" in run("show", "T-1", "--office", "studio")
+    run("office", "discover", "studio", str(moved))
+    assert run("show", "T-1", *JSON)[0]["office_links"] == [dict(card="library:T-1", status="open")]
+
+    # Display names are resolved on read, never stored as endpoints.
+    from agenda import office
+    from agenda.office_cards import Reader
+    store = office.open_store("studio")
+    reader = Reader(store)
+    node = reader.project("compiler"), "T-1"
+    store.projects[reader.project("library")]["alias"] = "renamed"
+    assert Reader(store).relations(node) == [dict(card="renamed:T-1", status="open")]
+
+    moved.rename(organization["library"])
+    run("office", "unlink", "studio", "T-1", "library:T-1")
+    assert not run("show", "T-1", *JSON)[0]["office_links"]
+
+
+def test_links_require_two_real_cards_in_distinct_projects(run):
+    args = ("office", "link", "studio", "T-1")
+    for ref in ("compiler:T-1", "library:T-2", "T-1", "library:N-1"):
+        run(*args, ref, rc=2)
+    assert not run("show", "T-1", *JSON)[0]["office_links"]
