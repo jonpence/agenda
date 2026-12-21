@@ -367,7 +367,9 @@ def commands(sub_parser):
             p.add_argument("--timeout", type=_seconds, metavar="SECONDS",
                            help="limit --wait to this many seconds (zero checks once, timeout exits 1)")
         if name == "seen":
-            p.add_argument("ids", nargs="+")
+            p.add_argument("ids", nargs="+", metavar="NOTICE_ID",
+                           help="use the id field from office pending for each handled notice. "
+                                "For a follow-up with id X and request Y, pass X. This leaves other notices pending.")
 
 
 def notices(office, a):
@@ -391,11 +393,5 @@ def notices(office, a):
             raise OfficeError("office pending --timeout requires --wait")
         return routes.pending(user, office.project)
     else:
-        def local_event(ident):
-            event = office.store.messages.get(ident)
-            return event and office.store.inboxes[event["target"]]["project"] == office.project
-
-        if not all(map(local_event, a.ids)):
-            raise OfficeError("Expected this project's notice IDs")
-        routes.seen(user, a.ids)
+        routes.seen(user, a.ids, project=office.project)
     return dict(action=a.action, subscriber=user)

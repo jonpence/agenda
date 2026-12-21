@@ -102,6 +102,34 @@ def test_two_project_notifications_and_late_registration(run):
     assert not (Path(os.environ["AGENDA_HOME"]) / "mail").exists()
 
 
+def test_seen_suggests_only_pending_notice_ids_for_this_request_and_project(run):
+    for alias in ("compiler", "library"):
+        run("office", "join", "studio", "--as", alias, at=alias)
+        run("office", "bind", "studio", "main", "--subscriber", "reader", at=alias)
+    req = run("mail", "send", "T-1", "--office", "studio", "--to", "library:main", "--body", "Check")["id"]
+    question = run("mail", "say", req, "--office", "studio", "--body", "Which?", at="library")["id"]
+    other = run("mail", "say", req, "--office", "studio", "--body", "Both")["id"]
+    answer = run("mail", "reply", req, "--office", "studio", "--body", "Checked", at="library")["id"]
+    pending = run("office", "pending", "studio", "--subscriber", "reader")
+    assert [n["id"] for n in pending] == [question, answer]
+    error = run("office", "seen", "studio", question, req, "--subscriber", "reader", rc=2)
+    assert req in error and f"{question} (say)" in error and f"{answer} (reply)" in error
+    assert other not in error and "Which?" not in error and "Checked" not in error
+    assert run("office", "pending", "studio", "--subscriber", "reader") == pending
+    run("office", "seen", "studio", question, "--subscriber", "reader")
+    error = run("office", "seen", "studio", req, "--subscriber", "reader", rc=2)
+    assert question not in error and answer in error
+    error = run("office", "seen", "studio", req, "--subscriber", "unrelated", rc=2)
+    assert error == run("office", "seen", "studio", "unknown", "--subscriber", "unrelated", rc=2)
+
+
+def test_seen_help_distinguishes_follow_up_and_request_ids(capsys):
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main(["office", "seen", "--help"])
+    assert exit_info.value.code == 0
+    assert "id X and request Y, pass X" in " ".join(capsys.readouterr().out.split())
+
+
 def test_walkthrough_uses_the_documented_commands(organization, capsys):
     readme = Path(cli.__file__).parents[1] / "README.md"
     example = readme.read_text(encoding="utf8").split("### Cross-project correspondence")[1].split("### ")[0]

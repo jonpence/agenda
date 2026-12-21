@@ -133,14 +133,25 @@ class Notices:
                 raise OfficeError("Cannot wait: subscriber has no bound inbox or open request registered in this project")
         return notices
 
-    def seen(self, occupant, ids):
+    def seen(self, occupant, ids, *, project=None):
         """Check the entire set before acknowledging, even if the recipient just answered the request."""
-        if not ids:
+        handled = dict.fromkeys(ids, occupant)
+        if not handled:
             raise OfficeError("Expected notice IDs")
         with self._state(occupant) as local:
             records = self.store.messages
-            for ident in ids:
+            for ident in handled:
                 event = records.get(ident)
-                if not event or local["seen"].get(ident, _recipient(event, records, local)) != occupant:
+                if not event:
                     raise OfficeError("Unknown notice for this subscriber")
-                local["seen"][ident] = occupant
+                here = project is None or self.store.inboxes[event["target"]]["project"] == project
+                if here and local["seen"].get(ident, _recipient(event, records, local)) == occupant:
+                    continue
+                if event["kind"] == "request":
+                    pending = self._pending(occupant, project, local, waiting=False)
+                    matches = [f"{n['id']} ({n['kind']})" for n in pending if n["request"] == ident]
+                    if matches:
+                        raise OfficeError(f"{ident} is a request ID. Use the id of each handled notice "
+                                          f"from office pending. Pending for this request: {', '.join(matches)}")
+                raise OfficeError("Unknown notice for this subscriber")
+            local["seen"].update(handled)

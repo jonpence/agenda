@@ -49,6 +49,20 @@ def test_separate_senders_reverse_answers_and_scoped_acknowledgment(board, tmp_p
     assert mail.inbox(writer, target) == []
 
 
+def test_seen_request_never_acknowledges_a_follow_up_by_inference(board):
+    notices, writer, source, target = board
+    project = writer.inboxes[target]["project"]
+    notices.bind(target, "reader")
+    request = mail.send(writer, source, target, "T-1", "", "check")["id"]
+    follow = mail.respond(writer, source, request, "", "update")["id"]
+    notices.seen("reader", [request], project=project)
+    later = mail.respond(writer, source, request, "", "more")["id"]
+    notices.seen("reader", [request], project=project)
+    assert [n["id"] for n in notices.pending("reader", project)] == [follow, later]
+    notices.seen("reader", [follow, later], project=project)
+    assert notices.pending("reader", project) == []
+
+
 def test_late_registration_reroutes_unhandled_activity_one_round_only(board):
     notices, writer, source, target = board
     first = mail.send(writer, source, target, "T-1", "", "request")["id"]

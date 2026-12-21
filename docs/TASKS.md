@@ -947,11 +947,22 @@ Otherwise it checks about once a second until it finds a request, a follow-up in
 either direction or a final answer. One wait covers all this subscriber's inboxes
 and registered requests in the current project. No remote sync runs during the wait.
 
-Read the conversation with `agenda mail thread MESSAGE --office studio`, using the
-notice's `id` for `MESSAGE`. After handling it, run
-`agenda office seen studio MESSAGE --subscriber reviewer`. Then wait again.
-Reading never marks a notice seen. Two listeners for the same subscriber may
-both receive it.
+Use the **`id` of the notice** to acknowledge it. The original request has the
+same `id` and `request`. Each follow-up and final reply has its own `id`.
+For example, with IDs shortened, a follow-up might look like this.
+
+```json
+{"id": "ab12", "request": "cd34", "kind": "say"}
+```
+
+Read it with `agenda mail thread ab12 --office studio`. After handling it, run
+`agenda office seen studio ab12 --subscriber reviewer` using the full notice ID.
+Then wait again. Passing `cd34` can only acknowledge the original request.
+The follow-up would still wake the next wait.
+
+You can pass several handled notice IDs together. If any ID is rejected, the
+whole batch stays unchanged. Reading never marks a notice seen. Two listeners
+for the same subscriber may both receive it.
 
 - Omit `--wait` for an immediate list, even if the subscriber has no assignments.
 - With `--wait`, use `--timeout SECONDS` to limit the wait. Zero checks once.
