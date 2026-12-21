@@ -218,6 +218,9 @@ def _setup(a):
 
 def execute(a):
     from . import cli, office_sync
+    if a.action == "doctor":
+        from .office_doctor import diagnose
+        return diagnose(a.office, a.repair)
     if a.action == "restore" or (a.action == "init" and (a.github is not None or a.remote is not None
                                                        or a.backup or a.manual or a.trust_remote)):
         return _setup(a)
@@ -272,6 +275,10 @@ def cmd(a):
     else:
         for row in result if isinstance(result, list) else [result]:
             print("  ".join(f"{k}={v}" for k, v in row.items()))
+    if a.action == "doctor" and any(row["status"] == "problem" for row in result):
+        return 1
+
+
 def commands(sub_parser):
     p = sub_parser("office", "manage optional private correspondence across local Git projects")
     group = p.add_subparsers(dest="action", required=True)
@@ -301,6 +308,8 @@ def commands(sub_parser):
         "--prefer", action="append", nargs=2, default=[], metavar=("ACCEPTED", "OTHER"),
         help="explicitly reconcile two competing final answer IDs, preserving both (repeatable)")
     command("disconnect-backup", "stop synchronization without changing either repository")
+    command("doctor", "check office integrity, bindings, checkouts and backup health").add_argument(
+        "--repair", action="store_true", help="finish pending commits and repair verified local indexes")
     command("list", "list initialized offices")
     command("status", "inspect local history and commit status")
     p = command("join", "connect the current Git backlog and create its main inbox")
