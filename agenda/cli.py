@@ -3932,7 +3932,9 @@ def _mail_commands(sub_parser):
     send.add_argument("--head", help="Git revision to review")
     reply = command("reply", "give the one final answer to a request, removing it from the pending inbox")
     reply.add_argument("id", metavar="REQUEST")
-    for parser in (send, reply):
+    say = command("say", "continue an office request without resolving it")
+    say.add_argument("id", metavar="REQUEST")
+    for parser in (send, reply, say):
         parser.add_argument("--from", dest="sender", help="office source inbox (default main)")
         parser.add_argument("--who", help="optional author credit, independent of delivery")
         body = parser.add_mutually_exclusive_group(required=True)
@@ -3949,7 +3951,8 @@ def _mail_commands(sub_parser):
     p.add_argument("address", nargs="?", metavar="INBOX")
     p.add_argument("--card")
     p = command("wait", "wait for the answer to one request, even when already answered")
-    p.set_defaults(activity=False, after="")
+    p.add_argument("--activity", action="store_true", help="wait for the next office message")
+    p.add_argument("--after", default="", metavar="ID", help="activity cursor within the request")
     p.add_argument("id", metavar="REQUEST")
     p.add_argument("--timeout", type=_seconds, metavar="SECONDS", help="exit 1 after this long (default: wait indefinitely)")
     command("thread", "read all questions and answers in one thread").add_argument("id", metavar="MESSAGE")
