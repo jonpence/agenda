@@ -1,4 +1,6 @@
 """Resolve private project identities to verified, local checkout snapshots."""
+from collections import defaultdict
+from functools import cached_property
 from pathlib import Path
 from uuid import uuid4
 
@@ -17,7 +19,10 @@ class Reader:
 
     @classmethod
     def here(cls, backlog, name):
-        connection = office.connected(backlog, name)
+        return cls.connected(backlog, office.connected(backlog, name))
+
+    @classmethod
+    def connected(cls, backlog, connection):
         reader = cls(connection.store)
         reader.local = connection.project
         reader._verify(reader.local, backlog)
@@ -101,12 +106,20 @@ class Reader:
             rows.append(dict(card=self.label(peer), status=status))
         return rows
 
+    @cached_property
+    def correspondence(self):
+        return Correspondence(office.Connection(self.store, self.local))
+
     def details(self, node):
-        return dict(office_links=self.relations(node))
+        return dict(office_links=self.relations(node), correspondence=self.correspondence.for_card(self.label(node)))
 
 
 def details_text(details):
     lines = [f"Related: {row['card']} ({row['status']})" for row in details["office_links"]]
+    for row in details["correspondence"]:
+        state = "answered" if row["answer"] else "pending"
+        lines.append(f"Mail {row['id']} ({state}) {row['source']} -> {row['target']} on {row['card']}"
+                     + (f" with {', '.join(row['associated'])}" if row["associated"] else ""))
     return "\n\n" + "\n".join(lines) if lines else ""
 
 
@@ -134,3 +147,60 @@ def link_cards(a, backlog):
         changed = reader.change("relates", source, target, remove)
     automatic(reader.store)
     return dict(action=a.action, card=reader.label(source), other=reader.label(target), changed=changed)
+
+
+class Correspondence:
+    """Index only the requests visible from this project. A thread can change recipients."""
+
+    def __init__(self, connection):
+        store = connection.store
+        attached = defaultdict(set)
+        for key, link in store.links.items():
+            if link["kind"] == "thread" and key not in store.removals:
+                attached[link["other"], link["project"]].add(f"{connection.alias(link['project'])}:{link['card']}")
+        answers = {m["request"]: m["id"] for m in store.messages.values()
+                   if m["kind"] == "reply" and m["id"] not in store.resolutions}
+        self._cards = defaultdict(list)
+        for m in store.messages.values():
+            if m["kind"] != "request":
+                continue
+            source, target = (store.inboxes[m[k]]["project"] for k in ("source", "target"))
+            if connection.project not in (source, target):
+                continue
+            origin = f"{connection.alias(source)}:{m['card']}"
+            others = attached[m["thread"], source] | attached[m["thread"], target]
+            row = dict(id=m["id"], thread=m["thread"], card=origin, associated=sorted(others),
+                       source=connection.label(m["source"]), target=connection.label(m["target"]),
+                       answer=answers.get(m["id"]))
+            for card in others | {origin}:
+                self._cards[card].append(row)
+
+        def order(row):
+            root, ident = row["thread"], row["id"]
+            return store.messages[root]["time"], root, ident != root, store.messages[ident]["time"], ident
+
+        for rows in self._cards.values():
+            rows.sort(key=order)
+
+    def for_card(self, card):
+        return self._cards.get(card, [])
+
+
+def associate(a, backlog, connection):
+    from .office_sync import automatic
+    reader = Reader.connected(backlog, connection)
+    source = reader.local, a.card
+    with reader.store.transaction():
+        request = reader.store.messages.get(a.id)
+        if not request or request["kind"] != "request":
+            raise OfficeError("Expected a visible request ID")
+        origin = reader.store.inboxes[request["source"]]["project"]
+        if reader.local not in (origin, reader.store.inboxes[request["target"]]["project"]):
+            raise OfficeError("Expected a visible request ID")
+        if source == (origin, request["card"]):
+            raise OfficeError("The originating card always belongs to the conversation")
+        if not a.remove:
+            reader.require_card(source)
+        changed = reader.change("thread", source, (origin, request["thread"]), a.remove)
+    automatic(reader.store)
+    return dict(thread=request["thread"], card=reader.label(source), changed=changed)

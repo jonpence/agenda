@@ -872,6 +872,17 @@ the request, including the participant's own messages. Pass `--after MESSAGE` to
 event at a time in that round. Store the last ID across restarts. Use `--timeout 0` to check
 once. Exit 1 means nothing matched before the timeout.
 
+From a participating checkout, attach each local task with
+`agenda mail associate REQUEST T-2 --office studio`. Use a request visible to that
+project. Multiple cards can share a conversation. Each association covers rounds in that
+thread involving its project. The original request card stays attached permanently.
+`show T-2 --office studio` includes the visible request IDs, associated cards and answer
+state without the message bodies. `mail threads T-2 --office studio` and inbox or
+outbox filters also find associated work, even after the card disappears.
+Run the association command with `--remove` to retire a mistaken link.
+These filters help route work. Anyone with access to the underlying office repository
+can read its history.
+
 A harness can poll for notices. For example, from the receiving project run
 
 ```sh

@@ -88,3 +88,37 @@ def test_links_require_two_real_cards_in_distinct_projects(run):
     for ref in ("compiler:T-1", "library:T-2", "T-1", "library:N-1"):
         run(*args, ref, rc=2)
     assert not run("show", "T-1", *JSON)[0]["office_links"]
+
+
+def test_associations_preserve_origin_and_per_request_visibility(run, organization):
+    run("new", "T", "Second task", at="library")
+    private = "Details for review"
+    send = ("mail", "send", "T-1", "--body", private)
+    first = run(*send, "--to", "library:main", *JSON)["id"]
+    second = run(*send, "--to", "editor:main", "--thread", first, *JSON)["id"]
+    args = ("mail", "associate", first)
+    run(*args, "T-1", rc=2)
+    run(*args, "T-1", *JSON, at="editor", rc=2)
+    run(*args, "T-1", "--remove", *JSON, rc=2)
+    run(*args, "T-9", *JSON, at="library", rc=2)
+    for card in ("T-1", "T-2"):
+        assert run(*args, card, *JSON, at="library")["changed"]
+        assert not run(*args, card, *JSON, at="library")["changed"]
+    run("mail", "associate", second, "T-1", *JSON, at="editor")
+    assert run("mail", "inbox", "--card", "T-2", *JSON, at="library")[0]["id"] == first
+    reply = run("mail", "reply", first, "--body", "Ready", *JSON, at="library")
+    assert reply["card"] == "compiler:T-1"
+    origin = run("show", "T-1", *JSON)[0]["correspondence"]
+    assert [r["associated"] for r in origin] == [["library:T-1", "library:T-2"], ["editor:T-1"]]
+    assert origin[0]["answer"] == reply["id"] and not origin[1]["answer"]
+    assert not run("show", "library:T-1", *JSON, at="editor")[0]["correspondence"]
+    text = run("show", "T-2", "--office", "studio", at="library")
+    assert first in text and second not in text and private not in text and "answered" in text
+    for path in organization["library"].glob("todo/*.md"):
+        assert private not in path.read_text() and first not in path.read_text()
+    (organization["library"] / "todo/T-2.md").unlink()
+    history = run("mail", "threads", "T-2", *JSON, at="library")
+    assert [row["id"] for row in history] == [first]
+    run(*args, "T-2", "--remove", *JSON, at="library")
+    assert run("mail", "threads", "T-2", *JSON, at="library") == []
+    assert run("mail", "threads", "T-1", *JSON, at="library")[0]["associated"] == ["library:T-1"]

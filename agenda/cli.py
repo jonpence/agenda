@@ -3882,7 +3882,7 @@ def cmd_mail(a):
             return office_commands.run(a, B, office.connected(B, a.office))
         except KeyboardInterrupt:
             return 130
-    if (action in ("say", "outbox") or getattr(a, "activity", False) or getattr(a, "after", "")
+    if (action in ("say", "outbox", "associate") or getattr(a, "activity", False) or getattr(a, "after", "")
             or getattr(a, "sender", None) is not None):
         raise TodoError("specify --office NAME for office correspondence")
     box, path, key = _mailbox(B)
@@ -3989,6 +3989,10 @@ def _mail_commands(sub_parser):
     p.add_argument("id", metavar="REQUEST")
     p.add_argument("--timeout", type=_seconds, metavar="SECONDS", help="exit 1 after this long (default: wait indefinitely)")
     command("thread", "read all questions and answers in one thread").add_argument("id", metavar="MESSAGE")
+    p = command("associate", "attach a local card to a participating office conversation")
+    p.add_argument("id", metavar="REQUEST")
+    p.add_argument("card", metavar="CARD")
+    p.add_argument("--remove", action="store_true", help="retire this association")
     command("threads", "list threads and their requests for a card").add_argument("card", metavar="CARD")
 
 

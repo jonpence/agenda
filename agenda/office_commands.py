@@ -1,5 +1,6 @@
 """Explicit office mail commands. Leave the standalone mailbox entirely untouched."""
 from . import office_mail
+from .office_cards import Correspondence, associate
 from .office_store import OfficeError
 
 
@@ -32,12 +33,9 @@ def _describe(office, message):
 def _threads(office, card):
     records = office.store.messages
     wanted = _filter(office, card)
-    answers = {m["request"]: m["id"] for m in records.values() if m["kind"] == "reply" and m["id"] not in office.store.resolutions}
-    rows = [dict(m, body=m["body"].splitlines()[0], answer=answers.get(m["id"]))
-            for m in records.values() if m["kind"] == "request"
-            and _participant(office, m) and _card(office, m) == wanted]
-    return sorted(rows, key=lambda m: (records[m["thread"]]["time"], m["thread"],
-                                       m["id"] != m["thread"], m["time"], m["id"]))
+    return [dict(records[row["id"]], body=records[row["id"]]["body"].splitlines()[0], answer=row["answer"],
+                 associated=row["associated"])
+            for row in Correspondence(office).for_card(wanted)]
 
 
 def _list(a, office, cli):
@@ -58,8 +56,9 @@ def _list(a, office, cli):
             boxes = [office.local(a.address)]
         else:
             boxes = [b["id"] for b in office.store.inboxes.values() if b["project"] == office.project]
+        matching = {row["id"] for row in Correspondence(office).for_card(wanted)} if wanted else None
         rows = [m for box in sorted(boxes, key=office.label) for m in select(office.store, box)
-                if not wanted or _card(office, m) == wanted]
+                if matching is None or m["id"] in matching]
         if first and skip - {m["id"] for m in rows}:
             raise OfficeError("--skip must name a pending request matching the inbox and card filters")
         first = False
@@ -101,6 +100,8 @@ def _print(cli, message):
         print(f"request {message['request']}")
     if message["head"]:
         print(f"{message['base']}..{message['head']}")
+    if message.get("associated"):
+        print("Associated cards: " + ", ".join(message["associated"]))
     if "answer" in message:
         print(f"answered by {message['answer']}" if message["answer"] else "waiting for an answer")
     print()
@@ -110,6 +111,12 @@ def _print(cli, message):
 def run(a, B, office):
     from . import cli
 
+    if a.action == "associate":
+        result = associate(a, B, office)
+        if cli.FMT == "json":
+            return cli.print_json(result)
+        print("  ".join(f"{k}={v}" for k, v in result.items()))
+        return 0
     if a.action in ("send", "say", "reply"):
         from .office_sync import automatic
         result = _post(a, B, office, cli)
