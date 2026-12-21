@@ -25,6 +25,7 @@ import tomllib
 from contextlib import contextmanager, nullcontext
 
 from . import publication, reviews, state
+from .office_store import OfficeError
 
 FENCE = "+++"
 SETTINGS = "todo.toml"
@@ -89,6 +90,7 @@ Task cards for a repository: one Markdown file per card, sorted, picked, linked 
     {n} decisions [--open]   the decision records cards name: how many open cards name each, what each left open
     {n} stale                open cards whose files changed since the card was last edited
     {n} state [--dry-run]    inspect or migrate shared Git counters and claims
+    {n} office -h             manage optional shared correspondence between projects
     {n} check [--branches]   validate cards, annotations and reviews, optionally check other refs for ID conflicts
     {n} init                 make a backlog: a folder with todo.toml
     {n} import FILE          convert a Markdown backlog (`### ID Title` cards) into cards
@@ -4250,6 +4252,8 @@ def build(prog=None):
     p.set_defaults(func=cmd_review)
 
     _mail_commands(sub_parser)
+    from . import office
+    office.commands(sub_parser)
     return ap
 
 
@@ -4281,7 +4285,7 @@ def main(argv=None, prog=None):
     try:
         rc = a.func(a)
         return 0 if rc is None else rc
-    except (TodoError, publication.PublicationError, reviews.ReviewError, state.StateError, OSError, *HOST.errors) as e:
+    except (TodoError, OfficeError, publication.PublicationError, reviews.ReviewError, state.StateError, OSError, *HOST.errors) as e:
         policy = getattr(a, "policy", None)
         if policy and not isinstance(e, publication.PublicationError) and policy.rule(str(e)):
             print(f"{prog}: invalid input (details withheld by publication policy)", file=sys.stderr)
