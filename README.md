@@ -38,14 +38,17 @@ agenda --version
 agenda state --help
 agenda wait-for-check --help
 agenda review --help
+agenda office next --help
 ```
 
 `python -m agenda` also works in the Python environment where you installed it.
-Use the `v0.8.0` tag for shared counters and claims, worktree mail, human
-checks and review history. Run `agenda --version` to confirm it reports `0.8.0`.
+This checkout reports `0.11.0`. It includes the optional [Post Office](#cross-project-correspondence).
+Upgrading from 0.8.0 keeps existing standalone mail, counters and claims in place.
+No state migration is needed for that upgrade. Joining an office is a separate step.
 
 ### Upgrade an existing Git backlog
 
+The following steps apply to backlogs still using the older per-user counters and claims.
 Pause writers and back up the old `ids.json` and `claims.json` files if present.
 Upgrade every writer, reader and CI job. From the environment that held the old
 state, run these commands once per backlog.
