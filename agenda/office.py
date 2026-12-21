@@ -134,7 +134,8 @@ def join(store, B, alias, reconnect=False):
                 if reconnect:
                     raise OfficeError("Cannot reconnect an unknown project")
                 ident = uuid4().hex
-                store.add("projects", dict(id=ident, alias=alias))
+                from .office_projects import roots
+                store.add("projects", dict(id=ident, alias=alias, roots=roots(B)))
             _add_inbox(store, ident, "main")
         marker.parent.mkdir(parents=True, exist_ok=True)
         state.write(str(marker), {"project": ident})
@@ -196,12 +197,20 @@ def _summary(name, store):
 def _setup(a):
     from . import office_remote, office_sync
     _name(a.office)
-    if not a.backup:
+    restoring = a.action == "restore"
+    if (a.manual or not restoring) and not a.backup:
         raise OfficeError("Explicit --backup consent is required")
     if a.trust_remote and not a.remote:
         raise OfficeError("--trust-remote requires --remote")
+    if restoring and a.source and not a.projects:
+        raise OfficeError("--source requires --projects DIRECTORY")
     config = office_remote.destination(github=a.office if a.github == "" else a.github, remote=a.remote,
-                                       trust=a.trust_remote, backup=a.backup, create=True)
+                                       trust=a.trust_remote, backup=a.backup, create=not restoring)
+    if restoring:
+        from .office_projects import recover
+        store = office_sync.restore(a.office, config, auto=not a.manual)
+        projects = recover(store, a.projects, a.source)
+        return dict(_summary(a.office, store), checkouts=projects)
     store = open_store(a.office, create=True)
     office_sync.configure(store, config, auto=not a.manual)
     return _summary(a.office, store)
@@ -209,12 +218,15 @@ def _setup(a):
 
 def execute(a):
     from . import cli, office_sync
-    if (a.action == "init" and (a.github is not None or a.remote is not None
+    if a.action == "restore" or (a.action == "init" and (a.github is not None or a.remote is not None
                                                        or a.backup or a.manual or a.trust_remote)):
         return _setup(a)
     if a.action in ("sync", "disconnect-backup"):
         store = open_store(a.office)
         return office_sync.sync(store, a.prefer) if a.action == "sync" else office_sync.disconnect(store)
+    if a.action == "reconnect":
+        from .office_projects import recover
+        return recover(open_store(a.office), a.projects, a.source)
     if a.action == "list":
         return [_summary(p.stem, open_store(p.stem)) for p in sorted(home().glob("*.identity"))]
     if a.action in ("init", "status", "discover", "join", "leave"):
@@ -272,13 +284,19 @@ def commands(sub_parser):
         return q
 
     init = command("init", "initialize an office or configure a private backup")
-    for p in (init,):
-        dest = p.add_mutually_exclusive_group()
+    restore = command("restore", "restore into a fresh office and optionally reconnect projects")
+    for p in (init, restore):
+        dest = p.add_mutually_exclusive_group(required=p is restore)
         dest.add_argument("--github", nargs="?", const="", metavar="OWNER/REPO", help="private GitHub repository")
         dest.add_argument("--remote", help="absolute bare Git directory or repository URL")
         p.add_argument("--trust-remote", action="store_true", help="explicitly trust an unverifiable destination")
         p.add_argument("--backup", action="store_true", help="consent to publishing correspondence to this destination")
         p.add_argument("--manual", action="store_true", help="after setup publish only on explicit sync")
+    reconnect = command("reconnect", "attach projects to a recovered office using Git history")
+    for p in (restore, reconnect):
+        p.add_argument("--projects", metavar="DIRECTORY", help="look for matching local projects here")
+        p.add_argument("--source", action="append", default=[], metavar="ALIAS=REPOSITORY",
+                       help="explicit trusted source to clone for a missing checkout (repeatable)")
     command("sync", "exchange immutable office records with the configured backup").add_argument(
         "--prefer", action="append", nargs=2, default=[], metavar=("ACCEPTED", "OTHER"),
         help="explicitly reconcile two competing final answer IDs, preserving both (repeatable)")
