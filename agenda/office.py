@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import re
+from uuid import uuid4
 
 from . import state
 from .office_store import OfficeError, Store
@@ -40,15 +41,170 @@ def open_store(name, create=False):
         return store
 
 
+def _marker(B, store):
+    from . import cli
+    if not cli.git_of(B)[0]:
+        raise OfficeError("Joining an office requires a Git project")
+    path, _ = cli._record(B, "office-" + store.id)
+    return Path(path)
+
+
+def _links(store):
+    return str(home() / (store.id + ".links"))
+
+
+def _connections(store):
+    return state.read(_links(store), "projects", dict) or {}
+
+
+def _location(B):
+    from . import cli
+    return cli.checkout_of(B)[0]
+
+
+def _check(store, B, links):
+    marker = _marker(B, store)
+    ident = state.read(str(marker), "project", str)
+    if ident not in store.projects or links.get(ident, {}).get("location") != _location(B):
+        raise OfficeError("Project not connected here. Use office join or discover")
+    return ident
+
+
+class Connection:
+    def __init__(self, store, project):
+        self.store = store
+        self.project = project
+
+    def alias(self, project):
+        return self.store.projects[project]["alias"]
+
+    def label(self, ident):
+        box = self.store.inboxes[ident]
+        return self.alias(box["project"]) + ":" + box["name"]
+
+    def address(self, name):
+        wanted = name if ":" in name else self.alias(self.project) + ":" + name
+        for ident in self.store.inboxes:
+            if self.label(ident) == wanted:
+                return ident
+        raise OfficeError("Unknown office inbox")
+
+    def local(self, name):
+        ident = self.address(name)
+        if self.store.inboxes[ident]["project"] != self.project:
+            raise OfficeError("Expected an inbox in the current project")
+        return ident
+
+
+def connected(B, name):
+    store = open_store(name)
+    with state.locked(_links(store)):
+        return Connection(store, _check(store, B, _connections(store)))
+
+
+def _add_inbox(store, project, name):
+    for box in store.inboxes.values():
+        if box["project"] == project and box["name"] == name:
+            return box
+    record = dict(id=uuid4().hex, project=project, name=_name(name))
+    store.add("inboxes", record)
+    return record
+
+
+def _bind_path(store, links, ident, B):
+    links[ident] = dict(location=_location(B), backlog=B.root)
+    state.write(_links(store), {"projects": links})
+
+
+def join(store, B, alias, reconnect=False):
+    marker = _marker(B, store)
+    _name(alias)
+    with state.locked(_links(store)):
+        links = _connections(store)
+        here = state.read(str(marker), "project", str)
+        with store.transaction():
+            ident = next((i for i, p in store.projects.items() if p["alias"] == alias), None)
+            if here and ident != here:
+                raise OfficeError("This backlog already has a different project identity")
+            if ident and not here and not reconnect:
+                raise OfficeError("Existing project. Use --reconnect to attach it explicitly")
+            if ident in links and links[ident]["location"] != _location(B) and not reconnect:
+                raise OfficeError("Already connected elsewhere. Use discover or --reconnect")
+            if not ident:
+                if reconnect:
+                    raise OfficeError("Cannot reconnect an unknown project")
+                ident = uuid4().hex
+                store.add("projects", dict(id=ident, alias=alias))
+            _add_inbox(store, ident, "main")
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        state.write(str(marker), {"project": ident})
+        _bind_path(store, links, ident, B)
+        return store.projects[ident]
+
+
+def leave(store, B):
+    with state.locked(_links(store)):
+        links = _connections(store)
+        ident = _check(store, B, links)
+        del links[ident]
+        state.write(_links(store), {"projects": links})
+        return dict(disconnected=store.projects[ident]["alias"])
+
+
+def discover(store, folder):
+    """Only rediscover known local identities. Never match on a folder name alone."""
+    from . import cli
+    candidates = {}
+    if not Path(folder).is_dir():
+        raise OfficeError("Expected a directory to search")
+    for root, dirs, files in os.walk(folder):
+        dirs[:] = [d for d in dirs if not d.startswith(".")]
+        if "todo.toml" not in files:
+            continue
+        B = cli.Backlog(root)
+        if not cli.git_of(B)[0]:
+            continue
+        ident = state.read(str(_marker(B, store)), "project", str)
+        if ident in store.projects:
+            candidates.setdefault(ident, {})[_location(B)] = B
+    result = []
+    with state.locked(_links(store)):
+        links = _connections(store)
+        for ident, project in store.projects.items():
+            choices = candidates.get(ident, {})
+            old = links.get(ident)
+            if old and Path(old["backlog"], "todo.toml").is_file():
+                prior = cli.Backlog(old["backlog"])
+                if cli.git_of(prior)[0] and state.read(str(_marker(prior, store)), "project", str) == ident:
+                    choices.setdefault(_location(prior), prior)
+            status = "missing"
+            if len(choices) > 1:
+                status = "ambiguous"
+            elif choices:
+                _bind_path(store, links, ident, next(iter(choices.values())))
+                status = "connected"
+            result.append(dict(project=project["alias"], status=status))
+    return result
+
+
 def _summary(name, store):
     return dict(name=name, id=store.id, projects=len(store.projects), inboxes=len(store.inboxes),
                 messages=len(store.messages), pending_commit=store.pending(), backup="local only")
 
 
 def execute(a):
+    from . import cli
     if a.action == "list":
         return [_summary(p.stem, open_store(p.stem)) for p in sorted(home().glob("*.identity"))]
-    return _summary(a.office, open_store(a.office, create=a.action == "init"))
+    if a.action in ("init", "status", "discover", "join", "leave"):
+        store = open_store(a.office, create=a.action == "init")
+        if a.action == "join":
+            return join(store, cli._load(a), a.alias, a.reconnect)
+        if a.action == "leave":
+            return leave(store, cli._load(a))
+        if a.action == "discover":
+            return discover(store, a.folder)
+        return _summary(a.office, store)
 def cmd(a):
     from . import cli
     result = execute(a)
@@ -72,3 +228,8 @@ def commands(sub_parser):
     command("init", "initialize or recover a local office without connecting a project")
     command("list", "list initialized offices")
     command("status", "inspect local history and commit status")
+    p = command("join", "connect the current Git backlog and create its main inbox")
+    p.add_argument("--as", dest="alias", required=True)
+    p.add_argument("--reconnect", action="store_true", help="explicitly attach an existing project identity here")
+    command("leave", "disconnect this checkout without removing correspondence")
+    command("discover", "find relocated Git backlogs by local identity").add_argument("folder")
