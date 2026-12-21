@@ -26,7 +26,7 @@ def _chain(start, successors):
 
 
 def _round(store, request):
-    events = {m["previous"]: m for m in store.messages.values() if m["request"] == request}
+    events = {m["previous"]: m for m in store.messages.values() if m["request"] == request and m["id"] not in store.resolutions}
     return list(_chain(_request(store, request), events))
 
 
@@ -85,9 +85,16 @@ def history(store, ident):
         raise OfficeError("Unknown message")
     thread = store.messages[ident]["thread"]
     records = [m for m in store.messages.values() if m["thread"] == thread]
-    successors = {m["previous"]: m for m in records if m["previous"]}
+    successors = {m["previous"]: m for m in records if m["previous"] and m["id"] not in store.resolutions}
     requests = sorted((m for m in records if m["kind"] == "request"), key=lambda m: (m["id"] != thread, _order(m)))
-    return [m for request in requests for m in _chain(request, successors)]
+    result = []
+    for request in requests:
+        result.extend(_chain(request, successors))
+        for ident, decision in sorted(store.resolutions.items()):
+            reply = store.messages[ident]
+            if reply["request"] == request["id"]:
+                result.append(dict(reply, superseded_by=decision["accepted"]))
+    return result
 
 
 def activity(store, request, after="", final=False):
@@ -132,7 +139,7 @@ def _convert(store, project, original):
                               source=recipient if request else sender, target=sender if request else recipient)
         if ident in store.messages and store.messages[ident] != records[ident]:
             raise OfficeError("Message ID conflicts with existing correspondence")
-    validate(store.projects, store.inboxes | additions, store.messages | records)
+    validate(store.projects, store.inboxes | additions, store.messages | records, store.resolutions)
     return additions, records
 
 

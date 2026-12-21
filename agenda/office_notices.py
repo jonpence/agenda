@@ -79,7 +79,7 @@ class Notices:
         with self._state(occupant, write=False) as local:
             records = self.store.messages
             requests = sorted((m for m in records.values() if m["kind"] == "request"), key=_order)
-            successors = {m["previous"]: m for m in records.values() if m["previous"]}
+            successors = {m["previous"]: m for m in records.values() if m["previous"] and m["id"] not in self.store.resolutions}
             answered = {m["request"] for m in records.values() if m["kind"] == "reply"}
             notices = []
             for request in requests:

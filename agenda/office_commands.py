@@ -32,7 +32,7 @@ def _describe(office, message):
 def _threads(office, card):
     records = office.store.messages
     wanted = _filter(office, card)
-    answers = {m["request"]: m["id"] for m in records.values() if m["kind"] == "reply"}
+    answers = {m["request"]: m["id"] for m in records.values() if m["kind"] == "reply" and m["id"] not in office.store.resolutions}
     rows = [dict(m, body=m["body"].splitlines()[0], answer=answers.get(m["id"]))
             for m in records.values() if m["kind"] == "request"
             and _participant(office, m) and _card(office, m) == wanted]
@@ -91,6 +91,8 @@ def _post(a, B, office, cli):
 
 def _print(cli, message):
     heading = f"{message['card']}  {message['kind']} {message['id']}  {message['source']} -> {message['target']}"
+    if "superseded_by" in message:
+        heading += f"  SUPERSEDED by {message['superseded_by']}"
     if message["who"]:
         heading += f"  by {message['who']}"
     print("## " + heading if cli.FMT == "markdown" else cli.P(heading, "bold"))
@@ -109,7 +111,9 @@ def run(a, B, office):
     from . import cli
 
     if a.action in ("send", "say", "reply"):
+        from .office_sync import automatic
         result = _post(a, B, office, cli)
+        automatic(office.store)
     elif a.action in ("inbox", "outbox"):
         result = _list(a, office, cli)
     elif a.action == "wait":

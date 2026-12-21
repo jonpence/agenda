@@ -18,8 +18,8 @@ class OfficeError(Exception):
 
 _ID = re.compile("[0-9a-f]{32}")
 _NAME = re.compile("[a-z][a-z0-9_-]{0,47}")
-_GROUPS = ("projects", "inboxes", "messages")
-_RECORD = re.compile(r"(projects|inboxes|messages)/([0-9a-f]{32})\.json")
+_GROUPS = ("projects", "inboxes", "messages", "resolutions")
+_RECORD = re.compile(r"(projects|inboxes|messages|resolutions)/([0-9a-f]{32})\.json")
 _FIELDS = "id thread request kind card source target who body base head time previous"
 
 
@@ -36,9 +36,17 @@ def _fields(records, keys):
                  and item["id"] == key and _ID.fullmatch(key), "Invalid office record fields or identity")
 
 
-def validate(projects, inboxes, messages):
+def validate(projects, inboxes, messages, resolutions=None):
     """Validate the entire proposed graph independently of file order or clock order."""
-    _fields(projects, "id alias")
+    # Older projects have no Git fingerprints. Never infer a checkout from its alias.
+    for key, record in projects.items():
+        _require(isinstance(record, dict), "Invalid project")
+        fields = record.copy()
+        roots = fields.pop("roots", [])
+        _require(isinstance(roots, list) and all(isinstance(oid, str)
+                 and re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", oid) for oid in roots)
+                 and roots == sorted(set(roots)), "Invalid project history")
+        _fields({key: fields}, "id alias")
     _fields(inboxes, "id project name")
     _fields(messages, _FIELDS)
     aliases = set()
@@ -59,6 +67,21 @@ def validate(projects, inboxes, messages):
         _require(utc and m["body"].strip() and re.fullmatch(r"[A-Z][A-Za-z]*-\d+", m["card"])
                  and bool(m["base"]) == bool(m["head"]) and m["source"] in inboxes and m["target"] in inboxes,
                  "Invalid office message")
+    # Explicit reconciliation retains the losing reply unchanged. Each decision
+    # selects a competing final answer to exactly the same preceding message.
+    resolutions = resolutions or {}
+    _fields(resolutions, "id accepted")
+    for ident, decision in resolutions.items():
+        other = messages.get(decision["accepted"])
+        losing = messages.get(ident)
+        _require(losing and other and losing["kind"] == other["kind"] == "reply"
+                 and losing["previous"] == other["previous"] and losing["request"] == other["request"],
+                 "Only competing final answers may be reconciled")
+        seen = set()
+        while ident in resolutions:
+            _require(ident not in seen, "Contradictory answer decisions")
+            seen.add(ident)
+            ident = resolutions[ident]["accepted"]
     following = {}
     for m in messages.values():
         root = messages.get(m["thread"])
@@ -78,10 +101,11 @@ def validate(projects, inboxes, messages):
         _require(m["kind"] in ("say", "reply") and (endpoints == forward[::-1]
                  or (m["kind"] == "say" and endpoints == forward)), "Invalid message direction")
         previous = messages.get(m["previous"])
-        _require(previous and previous["id"] not in following and
+        _require(previous and (m["id"] in resolutions or previous["id"] not in following) and
                  (previous == request or (previous["kind"] == "say" and previous["request"] == request["id"])),
                  "Broken, forked or closed conversation")
-        following[previous["id"]] = m["id"]
+        if m["id"] not in resolutions:
+            following[previous["id"]] = m["id"]
     # A disconnected cycle can have valid predecessors but no path from a request.
     for m in messages.values():
         if m["kind"] == "request":
@@ -112,7 +136,7 @@ def _blob(data, oid):
 class Store:
     """One dedicated local Git repository. Only the writer holding the office lock may append."""
 
-    def __init__(self, root, create=False):
+    def __init__(self, root, create=False, *, initial_id=None):
         self.root = Path(root).absolute()
         self.id = None
         self._committed = {}
@@ -123,7 +147,7 @@ class Store:
             _require(self._journal.parent.is_dir(), "Office has not been initialized")
         with self._lock():
             if create:
-                self._initialize()
+                self._initialize(initial_id)
             self._load()
             if create:
                 self._commit()
@@ -149,14 +173,14 @@ class Store:
             raise OfficeError(f"Office git {args[0]} failed")
         return result.stdout
 
-    def _initialize(self):
+    def _initialize(self, initial_id):
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
         if (self.root / "office.json").exists():
             return
         # The marker precedes Git so an interrupted init can resume without adopting an unrelated repository.
         marker = self.root / ".agenda-initializing"
         if not any(self.root.iterdir()):
-            state.write(str(marker), {"schema": 1, "id": uuid4().hex})
+            state.write(str(marker), {"schema": 1, "id": initial_id or uuid4().hex})
         if not self._journal.exists():
             _require(marker.is_file() and all(p.name in (marker.name, ".git") for p in self.root.iterdir()),
                      "Refusing to initialize a nonempty directory")
@@ -216,7 +240,7 @@ class Store:
         validate(**records)
         self.id = identity
         self._committed = files
-        self.projects, self.inboxes, self.messages = (records[group] for group in _GROUPS)
+        self.projects, self.inboxes, self.messages, self.resolutions = (records[group] for group in _GROUPS)
 
     def reload(self):
         with self._lock():
@@ -233,7 +257,7 @@ class Store:
             self._writing = True
             try:
                 yield self
-                validate(self.projects, self.inboxes, self.messages)
+                validate(self.projects, self.inboxes, self.messages, self.resolutions)
                 self._commit()
             except BaseException:
                 self._load()

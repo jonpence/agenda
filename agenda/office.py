@@ -188,22 +188,47 @@ def discover(store, folder):
 
 
 def _summary(name, store):
+    from .office_sync import status
     return dict(name=name, id=store.id, projects=len(store.projects), inboxes=len(store.inboxes),
-                messages=len(store.messages), pending_commit=store.pending(), backup="local only")
+                messages=len(store.messages), pending_commit=store.pending(), **status(store))
+
+
+def _setup(a):
+    from . import office_remote, office_sync
+    _name(a.office)
+    if not a.backup:
+        raise OfficeError("Explicit --backup consent is required")
+    if a.trust_remote and not a.remote:
+        raise OfficeError("--trust-remote requires --remote")
+    config = office_remote.destination(github=a.office if a.github == "" else a.github, remote=a.remote,
+                                       trust=a.trust_remote, backup=a.backup, create=True)
+    store = open_store(a.office, create=True)
+    office_sync.configure(store, config, auto=not a.manual)
+    return _summary(a.office, store)
 
 
 def execute(a):
-    from . import cli
+    from . import cli, office_sync
+    if (a.action == "init" and (a.github is not None or a.remote is not None
+                                                       or a.backup or a.manual or a.trust_remote)):
+        return _setup(a)
+    if a.action in ("sync", "disconnect-backup"):
+        store = open_store(a.office)
+        return office_sync.sync(store, a.prefer) if a.action == "sync" else office_sync.disconnect(store)
     if a.action == "list":
         return [_summary(p.stem, open_store(p.stem)) for p in sorted(home().glob("*.identity"))]
     if a.action in ("init", "status", "discover", "join", "leave"):
         store = open_store(a.office, create=a.action == "init")
         if a.action == "join":
-            return join(store, cli._load(a), a.alias, a.reconnect)
+            result = join(store, cli._load(a), a.alias, a.reconnect)
+            office_sync.automatic(store)
+            return result
         if a.action == "leave":
             return leave(store, cli._load(a))
         if a.action == "discover":
             return discover(store, a.folder)
+        if a.action == "init":
+            office_sync.automatic(store)
         return _summary(a.office, store)
     B = cli._load(a)
     office = connected(B, a.office)
@@ -214,12 +239,16 @@ def execute(a):
                 raise OfficeError("Specify an inbox name")
             with store.transaction():
                 _add_inbox(store, project, a.name)
+            office_sync.automatic(store)
         elif a.name:
             raise OfficeError("List takes no inbox name")
         return [dict(id=i, address=office.label(i)) for i in sorted(store.inboxes, key=office.label)]
     if a.action == "migrate":
         from .office_mail import migrate
-        return migrate(store, project, cli._mailbox(B)[0], a.dry_run)
+        result = migrate(store, project, cli._mailbox(B)[0], a.dry_run)
+        if not a.dry_run:
+            office_sync.automatic(store)
+        return result
     return notices(office, a)
 
 
@@ -227,11 +256,10 @@ def cmd(a):
     from . import cli
     result = execute(a)
     if cli.FMT == "json":
-        return cli.print_json(result)
-    for row in result if isinstance(result, list) else [result]:
-        print("  ".join(f"{k}={v}" for k, v in row.items()))
-
-
+        cli.print_json(result)
+    else:
+        for row in result if isinstance(result, list) else [result]:
+            print("  ".join(f"{k}={v}" for k, v in row.items()))
 def commands(sub_parser):
     p = sub_parser("office", "manage optional private correspondence across local Git projects")
     group = p.add_subparsers(dest="action", required=True)
@@ -243,7 +271,18 @@ def commands(sub_parser):
             q.add_argument("office", metavar="OFFICE")
         return q
 
-    command("init", "initialize or recover a local office without connecting a project")
+    init = command("init", "initialize an office or configure a private backup")
+    for p in (init,):
+        dest = p.add_mutually_exclusive_group()
+        dest.add_argument("--github", nargs="?", const="", metavar="OWNER/REPO", help="private GitHub repository")
+        dest.add_argument("--remote", help="absolute bare Git directory or repository URL")
+        p.add_argument("--trust-remote", action="store_true", help="explicitly trust an unverifiable destination")
+        p.add_argument("--backup", action="store_true", help="consent to publishing correspondence to this destination")
+        p.add_argument("--manual", action="store_true", help="after setup publish only on explicit sync")
+    command("sync", "exchange immutable office records with the configured backup").add_argument(
+        "--prefer", action="append", nargs=2, default=[], metavar=("ACCEPTED", "OTHER"),
+        help="explicitly reconcile two competing final answer IDs, preserving both (repeatable)")
+    command("disconnect-backup", "stop synchronization without changing either repository")
     command("list", "list initialized offices")
     command("status", "inspect local history and commit status")
     p = command("join", "connect the current Git backlog and create its main inbox")
