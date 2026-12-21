@@ -1,2 +1,5 @@
 #!/bin/sh
+# In a linked checkout the hook may inherit GIT_DIR without GIT_WORK_TREE.
+GIT_WORK_TREE=$(git rev-parse --show-toplevel) || exit 1
+export GIT_WORK_TREE
 exec agenda check --staged --dir todo

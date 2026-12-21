@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import subprocess
+import sys
 
 import pytest
 
@@ -147,3 +148,27 @@ def test_default_publication_rules_survive_redirected_state(tmp_path, monkeypatc
     for folder in ("first", "second"):
         monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / folder))
         assert Path(host.publication_home()) == tmp_path / ".config" / "agenda"
+
+
+def test_hook_checks_linked_worktree_index(board, monkeypatch):
+    root, run, _ = board
+    repo = root.parent
+    linked = repo.parent / "linked"
+    git(repo, "worktree", "add", "-b", "topic", str(linked))
+    # Install the sample hook only in the temporary repository.
+    hook = repo / ".git/hooks/pre-commit"
+    sample = Path(cli.__file__).parents[1] / "hooks/pre-commit"
+    hook.write_bytes(sample.read_bytes())
+    hook.chmod(0o755)
+    monkeypatch.setenv("PATH", str(Path(sys.executable).parent) + os.pathsep + os.environ["PATH"])
+    card = linked / "todo/T-1.md"
+    card.write_text(card.read_text() + "Good edit")
+    try:
+        git(linked, "commit", "-am", "allowed")
+    except subprocess.CalledProcessError as exc:
+        pytest.fail(exc.stderr.decode(errors="replace"))
+    card.write_text(card.read_text() + " FictionalWidget")
+    git(linked, "add", "todo")
+    with pytest.raises(subprocess.CalledProcessError) as failure:
+        git(linked, "commit", "-m", "rejected")
+    assert b"local term" in failure.value.stderr
