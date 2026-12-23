@@ -450,6 +450,47 @@ at least one declared path and exclude the record if any path matches.
 Use `-has:file` for missing declarations. Sorting by `path` uses the first
 declared path, just like `file`.
 
+**Comparing work.** Try these before splitting a backlog between sessions.
+
+| Question | Query |
+| --- | --- |
+| Which other cards touch the same files as T-15? | `shares-files:T-15` |
+| What else is nearby, including files in the same directory? | `shares-path:press:T-15` |
+| What is ready outside those files? | `ready:yes -shares-files:T-15` |
+| What has no known collision with ongoing work? | `ready:yes conflicts:0 unscoped:0 sort:priority,-unblocks` |
+| Which ready cards share nothing declared by other unfinished cards? | `ready:yes overlaps:0 unscoped:0` |
+| Which busy cards need better file lists? | `(status:active OR claimed:yes) -has:overlaps` |
+
+Agenda combines each card's `files` with its live claims' write sets for
+these comparisons. It ignores case, slash direction and duplicate paths.
+Equal paths and containment in either direction count as collisions.
+For example, `src/layout` covers `src/layout/page.py` even without a trailing
+slash, but leaves `src/layouts` alone. Only `shares-path` also matches files
+with the same immediate parent directory. Two files at the repository
+root or in different subfolders of `src` are not neighbors on that basis.
+
+A bare ID uses the launching project. Qualify another project's card
+with its alias. Both signs exclude the reference itself and all other
+projects. Closed cards can be compared explicitly. An unavailable target
+or one without a usable, complete list gives an error. Offline projects
+stay in `unavailable` and do not affect another project's counts.
+
+Each count excludes the card itself and counts distinct cards in its
+project **before filtering or limiting**. `overlaps` counts open, active
+and waiting cards. `conflicts` counts the active or live-claimed subset.
+`unscoped` counts other active or claimed cards with missing or incomplete
+lists, even if no collision is visible. Use `sort:-conflicts,-overlaps`
+to display both counts and bring the busiest cards to the top.
+
+An empty list, a path outside the repository, a root-only entry or a
+wildcard (`*`, `?`) makes a list incomplete. Known paths still flag
+collisions for other cards. The incomplete card itself cannot match a
+negative comparison or any numeric `overlaps` or `conflicts` test, even
+zero. Use `-has:overlaps` to find these cards. Presence on either
+`shares-` field also tests for a complete list. These checks read
+declarations only. They cannot detect omitted files or guarantee that
+two changes will work together.
+
 **Fields by result type.** Use `type:card`, `type:decision`, `type:annotation`,
 `type:review`, `type:request`, `type:message` or `type:thread`. Ask for
 annotations and requests explicitly to see those separate rows. A plain
@@ -461,6 +502,7 @@ card's body and an annotation's body are searched separately.
 | All, where recorded | `type`, `project`, `id`, `title`, `body`, `created`, `activity`, `age`, `idle`, `mentions`, `backlinks` |
 | Card details | `name`, `kind`, `status`, `priority`, `size`, `needs`, `started`, `done`, `claimant`, `file`, `path`, `verdict`, `description`, `criteria`, `notes`, `check` |
 | Card links and workload | `depends`, `blocker`, `relates`, `found`, `decision`, `mail`, `review`, `desk`, `next`, `ready`, `claimed`, `blocked`, `unblocks`, `stale` |
+| File comparisons | `shares-files`, `shares-path`, `overlaps`, `conflicts`, `unscoped` |
 | Decision record | `heading`, `unsettled`, `cited-by` |
 | Annotation | `card`, `author`, `pinned`, `handoff` |
 | Review event | `card`, `author`, `event`, `round`, `finding`, `severity`, `file`, `path`, `line`, `revision`, `result`, `unresolved`, `disposition`, `scope`, `checks`, `omitted`, `expected` |

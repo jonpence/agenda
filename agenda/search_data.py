@@ -88,9 +88,10 @@ def card(record, project, data, groups, events, notes, agent):
     activity = latest(*dates.values(), *(timestamp(e.get("time")) for e in events),
                       *(timestamp(n["created"]) for n in notes), *(timestamp(c["time"]) for c in data["claims"]))
     blockers = data["blocked_by"]
+    declarations = tuple(f if relative(f) else None for f in data["files"])
     values.update(dates, activity=activity, desk=[flag(groups), *(("check", "decision")[DESK.index(g)] for g in groups)],
                   next=flag(data["next"]), claimant=[c["who"] for c in data["claims"]], claimed=flag(data["claims"]),
-                  file=[f for f in data["files"] if relative(f)], blocker=refs(project, blockers), blocked=flag(blockers),
+                  file=[f for f in declarations if f], blocker=refs(project, blockers), blocked=flag(blockers),
                   ready=flag(data["status"] == "open" and agent and not blockers and not data["claims"]),
                   depends=refs(project, data["depends"] + [d["target"] for d in data.get("office_dependencies", [])]),
                   relates=refs(project, data["relates"] + [r["card"] for r in data.get("office_links", [])]),
@@ -99,6 +100,9 @@ def card(record, project, data, groups, events, notes, agent):
                            for c in data["criteria"]])
     parts = [p for p in record.passages[1:] if not p.field.startswith("N-")]
     row = make(record, project, values, title=record.passages[:1], body=parts)
+    # Keep a marker for excluded paths so a partial list can never establish independence.
+    writes = (path for claim in data["claims"] for path in claim.get("writes", ()))
+    row.declarations = declarations + tuple(p if isinstance(p, str) and relative(p) else None for p in writes)
     for p in parts:
         key = {cli.HUMAN_CHECK: "check", cli.CRITERIA: "criteria", "Description": "description",
                "Notes": "notes"}.get(p.heading)

@@ -197,11 +197,19 @@ The base installation includes the query engine and a set of built-in searches.
 agenda query 'ready:yes needs:routine sort:-unblocks,priority' --limit 5
 agenda query 'type:card path:src/layout/ -status:done'
 agenda query 'file:src/**/*.toml'
+agenda query 'shares-files:T-15'
+agenda query 'ready:yes conflicts:0 unscoped:0 sort:priority,-unblocks'
 agenda query '@revisit'
 agenda query --fields
 agenda query --saved --office studio
 agenda query '@morning' --office studio --format json
 ```
+
+Before assigning work, check for shared files across cards and live claims.
+`conflicts:0` rules out known collisions with ongoing work. Add `unscoped:0`
+to exclude projects with other active or claimed cards missing usable paths.
+Use `overlaps:0` to avoid shared files with any other unfinished card.
+These checks can only see declared paths.
 
 Scripts get an ordered `results` array, a `total` before limiting and an
 `unavailable` list. Check that list before treating an empty result as definitive.

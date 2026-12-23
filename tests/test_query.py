@@ -181,6 +181,89 @@ def test_path_scope_keeps_identical_declarations_in_different_projects_distinct(
         assert labels("project:editor " + term) == {"editor:T-2"}
 
 
+def test_overlap_counts_before_filtering_and_claims(organization, reader_command):
+    from agenda import cli
+
+    run = reader_command
+    for files in (["src/layout/ink.py", "src/layout/INK.py", "book.txt"],
+                  [r"SRC\layout", "book.txt"], ["src/layout/copy.py"], ["src/layouts/ink.py"],
+                  ["cover.txt"], ["book.txt"], ["src/*.py"]):
+        run("new", "T", "Print", "--files", *files, output=False)
+    run("edit", "T-3", "--status", "active", output=False)
+    run("done", "T-7", "--note", "Printed", output=False)
+    # A different worktree can hold live claims while this copy still reads open.
+    backlog = cli.Backlog(str(organization["compiler"] / "todo"))
+    cli.claim(backlog, "T-6", "first", ["book.txt"])
+    cli.claim(backlog, "T-6", "second", ["book.txt"])
+    cli.claim(backlog, "T-1")
+    index = snapshot(organization)
+
+    def ids(text):
+        return {h.source.id for h in index.find(text)}
+
+    assert ids("shares-files:t-2") == {"T-3", "T-6", "T-7"}
+    assert ids("-shares-files:compiler:T-2") == {"T-4", "T-5"}
+    assert ids("shares-path:T-2") == {"T-3", "T-4", "T-6", "T-7"}
+    assert ids("-shares-path:T-2") == {"T-5"}
+    assert ids("shares-files:T-3 -shares-files:T-6") == {"T-4"}
+    assert ids("ready:yes conflicts:2 overlaps:2") == {"T-2"}
+    assert ids("overlaps:0 ready:yes") == ids("ready:yes -overlaps:>0") == {"T-5"}
+    assert ids("-has:overlaps") == ids("-has:shares-path") == {"T-1", "T-8"}
+    assert not ids("ready:yes unscoped:0")
+    assert ids("unscoped:0") == {"T-1"}
+    assert ids("unscoped:1 conflicts:0") == {"T-5"}
+    assert "T-1" not in index.suggestions("shares-files")
+    with pytest.raises(QueryError, match="relative files"):
+        index.find("-shares-path:T-1")
+    with pytest.raises(QueryError, match="unavailable"):
+        index.find("ready:yes OR -shares-files:T-99")
+    with pytest.raises(QueryError, match="Cannot sort"):
+        Query("sort:shares-path")
+    result = run("query", "ready:yes sort:-conflicts,overlaps,unscoped", "--limit", "1")
+    row, = result["results"]
+    assert row["id"] == "T-2" and row["sort_values"] == dict(conflicts=2, overlaps=2, unscoped=1)
+
+
+def test_overlap_chain_and_partial_declarations(organization, reader_command):
+    run = reader_command
+    for files in (["a"], ["a", "b"], ["b"], ["b", "../outside"], ["c"]):
+        run("new", "T", "Print", "--files", *files, output=False)
+    run("wait-for-check", "T-3", "--steps", "Inspect the proof", output=False)
+    run("edit", "T-5", "--status", "active", output=False)
+    index = snapshot(organization)
+    # A partial list can establish a collision but never prove two cards disjoint.
+    assert {h.source.id for h in index.find("shares-files:T-4")} == {"T-3", "T-5"}
+    assert {h.source.id for h in index.find("shares-files:T-3")} == {"T-2", "T-4", "T-5"}
+    assert {h.source.id for h in index.find("shares-path:T-2")} == {"T-3"}
+    assert {h.source.id for h in index.find("-shares-path:T-2")} == {"T-4", "T-6"}
+    assert [h.source.id for h in index.find("overlaps:1 conflicts:0")] == ["T-2"]
+    assert [h.source.id for h in index.find("overlaps:2 conflicts:1")] == ["T-4"]
+    assert [h.source.id for h in index.find("overlaps:0 unscoped:1")] == ["T-6"]
+    assert {h.source.id for h in index.find("-has:conflicts")} == {"T-1", "T-5"}
+
+
+def test_overlap_projects_and_unavailable_targets(organization, reader_command):
+    run = reader_command
+    run("office", "init", "studio")
+    for project in ("compiler", "editor"):
+        run("office", "join", "studio", "--as", project, at=project)
+        for path in ("src/page.py", "src/", "another.txt"):
+            run("new", "T", "Print", "--files", path, at=project, output=False)
+    index = snapshot(organization, "compiler", "studio")
+    assert [h.label for h in index.find("shares-files:T-2")] == ["compiler:T-3"]
+    assert [h.label for h in index.find("shares-files:EDITOR:T-2")] == ["editor:T-3"]
+    assert [h.label for h in index.find("-shares-files:editor:T-2")] == ["editor:T-4"]
+    assert len(index.find("overlaps:1")) == 4
+    assert len(index.find("overlaps:0")) == 2
+    assert "editor:T-2" in index.suggestions("shares-path")
+    organization["editor"].rename(organization["editor"].with_name("offline"))
+    partial = snapshot(organization, "compiler", "studio")
+    assert "editor" in partial.unavailable
+    assert [h.label for h in partial.find("overlaps:0")] == ["compiler:T-4"]
+    with pytest.raises(QueryError, match="unavailable"):
+        partial.find("-shares-files:editor:T-2")
+
+
 def test_file_pattern_boundaries_and_literal_metacharacters():
     def matches(text, name):
         return Query(text).terms[0].test(name)

@@ -2,9 +2,11 @@
 from collections import defaultdict
 from concurrent.futures import CancelledError
 from dataclasses import dataclass, replace
+from functools import cached_property
 import re
 
 from . import cli, mail, search_data
+from .overlap import Overlaps
 from .query import FIELDS, Query, QueryError, matching
 from .reader import MissingRecord, SourceUnavailable
 from .references import Destination, SECTION_PREFIX, SectionError
@@ -122,6 +124,9 @@ ACTIONS = {"dependency": "Depends on", "related": "Related to", "found": "Found 
            "decision": "Cites decision", "origin": "Started from", "association": "Associated with"}
 
 
+FILE_COUNTS = {"overlaps", "conflicts", "unscoped"}
+
+
 class SearchIndex:
     """Build once on demand. Never index raw office records or private thread roots."""
 
@@ -134,6 +139,7 @@ class SearchIndex:
         self.notes = set()
         self.links = defaultdict(lambda: defaultdict(list))
         self.unavailable = set()
+        self.unavailable_projects = set()
         self.local = resolver.reader.project()["name"] or "Local"
         self.desk = {row["qualified_id"]: row["groups"] for row in resolver.reader.desk().cards}
         for alias in resolver.projects:
@@ -141,6 +147,7 @@ class SearchIndex:
                 self._project(alias)
             except SourceUnavailable:
                 self.unavailable.add(alias or self.local)
+                self.unavailable_projects.add(resolver.projects[alias])
         for entry in conversations.rounds:
             try:
                 self._thread(conversations, entry)
@@ -328,8 +335,57 @@ class SearchIndex:
         self.stale = self.resolver.reader.stale_cards(stop)
         self.stale_loaded = True
 
+    @cached_property
+    def overlaps(self):
+        index = Overlaps()
+        for row in self.rows:
+            if row.kind == "card" and row.record.source.project not in self.unavailable_projects:
+                index.add(row.record.source, row.declarations, row.values["status"], row.values["claimed"] == "yes")
+        for row in self.rows:
+            if row.kind == "card":
+                if row.record.source in index.paths:
+                    row.values.update(index.counts(row.record.source))
+                else:
+                    row.unknown += tuple(FILE_COUNTS)
+        return index
+
+    def comparisons(self, query):
+        refs = [t for t in query.terms if t.key and FIELDS[t.key].format == "reference"]
+        keys = {t.key for t in query.terms} | {s.lstrip("-") for s in query.sort}
+        if not refs and not FILE_COUNTS.intersection(keys):
+            return {}
+        index = self.overlaps
+        if not refs:
+            return {}
+        local = self.resolver.projects[self.resolver.local]
+        targets = {}
+        for row in self.rows:
+            card = row.record.source
+            if row.kind == "card" and card in index.paths:
+                targets[row.record.label.casefold()] = card
+                if card.project == local:
+                    targets[card.id.casefold()] = card
+        comparisons = {}
+        for term in refs:
+            if term.present:
+                continue
+            target = targets.get(term.value.casefold())
+            if not target:
+                raise QueryError(f"Card “{term.value}” unavailable in this view. Use T-15 or press:T-15.")
+            if target not in index.complete:
+                raise QueryError(f"Card “{term.value}” needs a complete list of relative files or folders.")
+            comparisons[term] = target, index.neighbors(target, siblings=term.key == "shares-path")
+        return comparisons
+
     def suggestions(self, key):
         field = FIELDS[key]
+        if field.format == "reference":
+            local = self.resolver.projects[self.resolver.local]
+            return sorted((r.record.label if r.record.source.project != local else r.record.source.id
+                           for r in self.rows if r.kind == "card" and r.record.source in self.overlaps.complete),
+                          key=str.casefold)
+        if key in FILE_COUNTS:
+            _ = self.overlaps
         if field.choices:
             return field.choices
         if field.format in ("text", "duration"):
@@ -363,7 +419,7 @@ class SearchIndex:
                 if "mail" in self.unavailable and "mail" not in row.unknown:
                     row.unknown += ("mail",)
         hits = []
-        for row, passage, span, values in matching(self.rows, query, now):
+        for row, passage, span, values in matching(self.rows, query, now, self.comparisons(query)):
             if row.kind == "annotation" and not passage:
                 passage = row.record.passages[0]
                 span = (0, len(passage.text))

@@ -4118,6 +4118,7 @@ def build(prog=None):
     p = sub_parser("query", "search cards, decisions, reviews and visible mail",
                    'Run a reader search without a window. Quote the expression as one argument, for example '
                    '"ready:yes sort:-unblocks,priority", "path:src/layout/", "file:src/**/*.toml", '
+                   '"shares-files:T-15", "ready:yes conflicts:0 unscoped:0", '
                    '"-has:size" or "@morning". Use -- before literal '
                    'text beginning with a minus.')
     mode = p.add_mutually_exclusive_group(required=True)

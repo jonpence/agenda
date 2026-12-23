@@ -32,14 +32,15 @@ class Field:
 
     @property
     def sortable(self):
-        return self.format != "text"
+        return self.format not in ("text", "reference")
 
     @property
     def hint(self):
         if self.choices:
             return " / ".join(self.choices)
         return {"text": 'contains   "two words"', "number": "1..3, >=2", "date": "YYYY-MM-DD, >=, ..",
-                "duration": ">3d, 1h..2w", "revision": "commit prefix"}.get(self.format, "exact value")
+                "duration": ">3d, 1h..2w", "revision": "commit prefix",
+                "reference": "T-15 or press:T-15"}.get(self.format, "exact value")
 
 
 FIELDS = {}
@@ -71,6 +72,11 @@ field("done", CARD, "Completion date", "date")
 field("claimant", CARD, "Live claimant")
 field("file", CARD + REVIEW, "Exact file or glob (*.toml)")
 field("path", CARD + REVIEW, "At or below a path (src/)")
+field("shares-files", CARD, "Same file or containing folder as another card", "reference")
+field("shares-path", CARD, "Also include files in the same non-root directory", "reference")
+field("overlaps", CARD, "Other unfinished cards sharing files", "number")
+field("conflicts", CARD, "Other active or claimed cards sharing files", "number")
+field("unscoped", CARD, "Other active or claimed cards without a complete file list", "number")
 field("depends", CARD, "Prerequisite card")
 field("blocker", CARD, "Current blocker")
 field("relates", CARD, "Related card")
@@ -417,6 +423,7 @@ class Row:
     group: str = ""
     unknown: tuple = ()
     spans: dict = default_field(default_factory=dict)
+    declarations: tuple = ()
 
     def values_for(self, key, now):
         if key in self.unknown:
@@ -428,11 +435,19 @@ class Row:
         items = raw if isinstance(raw, (tuple, list, set)) else [raw]
         return [v for v in items if v is not None and v != ""]
 
-    def match(self, t, now):
+    def match(self, t, now, comparisons):
         """Only known, applicable text can be treated as an empty string."""
         key = t.key
         if key and (self.kind not in FIELDS[key].types or key in self.unknown):
             return None
+        if key and FIELDS[key].format == "reference":
+            if t.present:
+                return (4, None, None) if ("overlaps" in self.values) != t.negative else None
+            target, neighbors = comparisons[t]
+            card = self.record.source
+            if card.project != target.project or card == target or (t.negative and "overlaps" not in self.values):
+                return None
+            return (4, None, None) if (card in neighbors) != t.negative else None
         values = self.values_for(key, now)
         if key == "id" and ":" in t.value:
             values = [f"{self.values['project']}:{self.values['id']}"]
@@ -464,13 +479,14 @@ class Row:
                 return None if t.negative else (2 if key == "title" else 3, p, found.span())
         return (4, None, None) if t.negative else None
 
-    def evaluate(self, tree, now):
+    def evaluate(self, tree, now, comparisons):
         if not tree:
             return 4, None, None
         for group in tree:
             best = (5, None, None)
             for item in group:
-                match = self.match(item, now) if isinstance(item, Term) else self.evaluate(item, now)
+                match = (self.match(item, now, comparisons) if isinstance(item, Term)
+                         else self.evaluate(item, now, comparisons))
                 if match is None:
                     break
                 if match[0] < best[0]:
@@ -496,14 +512,14 @@ class Row:
         return SortValue(v.casefold() if isinstance(v, str) else v, v, str(v))
 
 
-def matching(rows, query, now=None):
+def matching(rows, query, now=None, comparisons=None):
     now = now or datetime.now(UTC)
     matches = []
     order = query.sort or ["relevance"]
     for row in rows:
         if row.kind in ("annotation", "request") and row.kind not in query.types:
             continue
-        match = row.evaluate(query.tree, now)
+        match = row.evaluate(query.tree, now, comparisons)
         if match:
             values = [row.order(key.lstrip("-"), match[0], now) for key in order]
             matches.append((row, match, values))
