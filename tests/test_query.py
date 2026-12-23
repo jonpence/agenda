@@ -38,6 +38,23 @@ def test_plain_queries_and_grouping():
     assert Query("query: a OR b").expression(extra="priority:2") == "( a OR b ) priority:2"
 
 
+def test_scoped_ids_and_explicit_field_intent():
+    scope = ("press", "blocker")
+    for text in ("press:T-1", "PRESS:0001", "blocker:T-1"):
+        assert Query(text, scope).literal == text
+    assert Query("query: blocker:T-1", scope).terms[0].key == "blocker"
+    assert Query("blocker:T-1 status:open", scope).terms[0].key == "blocker"
+    assert Query("literal:blockr:T-1", scope).literal == "blockr:T-1"
+    assert Query("depends:T-1", scope).terms[0].key == "depends"
+    assert Query("-blocker:T-1", scope).terms[0].negative
+    for text in ("blockr:T-1", "blockr:0001", "off.line:T-1"):
+        with pytest.raises(QueryError, match="scope.*literal:"):
+            Query(text, scope)
+    for text in ("blockr:T-1 status:open", "query: blockr:T-1"):
+        with pytest.raises(QueryError, match="Try blocker:"):
+            Query(text, scope)
+
+
 def test_cards_sections_decisions_notes_and_ordering(organization, reader_command):
     run = reader_command
     root = organization["compiler"] / "todo"

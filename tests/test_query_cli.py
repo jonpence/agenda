@@ -5,7 +5,7 @@ import sys
 import pytest
 
 from agenda import cli
-from agenda.query import FIELDS
+from agenda.query import FIELDS, QueryError
 from agenda.reader import Reader
 from agenda.references import Resolver
 from agenda.saved_searches import SavedSearches
@@ -64,6 +64,15 @@ def test_saved_searches_follow_the_reader_mailbox(reader_command, organization):
     assert "reply" not in run("query", "--saved")
 
 
+def test_unknown_prefix_and_standalone_display_name(reader_command, organization):
+    saved = SavedSearches(Resolver(Reader(organization["compiler"] / "todo")))
+    with pytest.raises(QueryError, match="literal:"):
+        saved.change("typo", query="blockr:T-1")
+    saved.change("first", query="compiler:T-1")
+    assert reader_command("query", "@first")["total"] == 1
+    assert reader_command("query", "literal: blockr:T-1")["total"] == 0
+
+
 def test_private_opening_and_visible_thread_have_distinct_identities(reader_command, organization, monkeypatch):
     run = reader_command
     run("office", "init", "studio")
@@ -112,6 +121,7 @@ def test_query_errors_and_leading_minus(organization, capsys, monkeypatch):
     monkeypatch.chdir(organization["compiler"])
     for args, problem in [
         (["priorty:high"], "Try priority:"), (["@missing"], "--saved"),
+        (["blockr:T-1"], "Try blocker:"), (["outside:0001"], "literal:"),
         (["--saved", "--limit", "1"], "--limit"), (["T-1", "--limit", "0"], "--limit"),
         (["   "], "Enter a query"), (["waiting:us"], "Standalone mail"),
         (["T-1", "--office", "missing"], "Office has not been initialized")

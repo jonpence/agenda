@@ -114,7 +114,7 @@ def _run(args):
         expression = saved[name]
     if not expression:
         raise QueryError("Enter a query or choose --fields or --saved.")
-    query = Query(expression, resolver.projects)
+    query = Query(expression, resolver.search_projects)
     index = SearchIndex(resolver, conversations if conversations is not None else Conversations())
     if conversations is None:
         index.unavailable.add("mail")

@@ -155,10 +155,13 @@ def compare(fmt, raw):
             ">": lambda v: v > n, "=": lambda v: v == n}[op or "="]
 
 
-def lookup(key):
+def lookup(key, *, qualified=False):
     if key not in FIELDS:
         close = get_close_matches(key, FIELDS, n=1)
         hint = f"Try {close[0]}:" if close else "See query --fields or type ? in the reader."
+        if qualified:
+            raise QueryError(f"Unknown field or project “{key}” in this scope. {hint} "
+                             "Check the selected office or use literal: to search as text.")
         raise QueryError(f"Unknown field “{key}”. {hint}")
     return FIELDS[key]
 
@@ -186,7 +189,7 @@ def term(token):
     present = key == "has"
     if present:
         key = value.casefold()
-    field = lookup(key) if key else None
+    field = lookup(key, qualified=bool(QUALIFIED.fullmatch(raw)) and not present) if key else None
     if present:
         return Term(key, "", neg, True, None, None)
     fmt = field.format if field else "text"
@@ -232,19 +235,23 @@ def tokenize(text):
 
 def literal_query(text, projects):
     """Return the literal needle, or None when field syntax is active."""
-    if QUALIFIED.fullmatch(text) and text.partition(":")[0] in projects:
-        return text
     if text.startswith("literal:"):
         return text[8:].lstrip()
-    if (text.lower().startswith((SECTION_PREFIX, mail.MESSAGE_PREFIX)) or not FIELD_TOKEN.search(text)
-            or (QUALIFIED.fullmatch(text) and text.split(":")[0].lower() not in FIELDS)):
+    if text.startswith("query:"):
+        return None
+    if not text.startswith("-") and QUALIFIED.fullmatch(text):
+        prefix = text.partition(":")[0].casefold()
+        if projects is None:  # Syntax-only callers cannot rule out an unknown project.
+            return None if prefix in FIELDS else text
+        return text if any(prefix == name.casefold() for name in projects if name) else None
+    if text.lower().startswith((SECTION_PREFIX, mail.MESSAGE_PREFIX)) or not FIELD_TOKEN.search(text):
         return text
     return None
 
 
 class Query:
     """Keep literal search intact. A field or the explicit query prefix enables grammar."""
-    def __init__(self, text, projects=()):
+    def __init__(self, text, projects=None):
         text = text.strip()
         self.literal = literal_query(text, projects)
         self.sort = []

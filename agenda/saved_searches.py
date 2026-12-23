@@ -39,7 +39,7 @@ def alias(value):
 
 class SavedSearches:
     def __init__(self, resolver):
-        self.projects = tuple(resolver.projects)
+        self.projects = resolver.search_projects
         self.defaults = examples(resolver.office)
         key = fingerprint([resolver.office, resolver.projects[resolver.local], resolver.reader.mail_identity()])
         self.path = str(Path(cli.HOST.state_dir()) / "searches" / (key + ".json"))

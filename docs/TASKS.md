@@ -412,6 +412,12 @@ parentheses to group them, quotes around phrases and a leading minus
 to exclude a term. For example, `query: "red ink" -draft` excludes drafts.
 An error stops the search until you correct it.
 
+A single qualified ID such as `press:T-7` or `press:0001` recognizes the
+selected office's project aliases or the standalone backlog's display name.
+A known project wins a tie with a field. Use `query: blocker:T-7` to force
+a field, or `literal: press:T-7` to find mentions outside that scope.
+In a larger expression use `id:press:T-7 status:open`.
+
 **Values.** Text fields match part of the text. Other fields match a
 whole value, ignoring case. A revision accepts a commit prefix. Use
 `yes` or `no` for flags. For dates, counts and durations use `<`, `<=`,

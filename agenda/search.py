@@ -307,7 +307,7 @@ class SearchIndex:
                 for record in self.records if record.source == target.record], unavailable
 
     def find(self, query):
-        return self.run(Query(query, self.resolver.projects))
+        return self.run(Query(query, self.resolver.search_projects))
 
     def pin_baseline(self, query, hits, previous):
         """Keep known matches through gaps in a partial snapshot."""

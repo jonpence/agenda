@@ -101,6 +101,8 @@ class Resolver:
         self.office = project["office_id"]
         self.local = project["alias"]
         self.projects = reader.project_ids()
+        # Standalone search labels use the backlog name, while navigation uses None.
+        self.search_projects = tuple(self.projects) if self.office else (project["name"] or "Local",)
         self.aliases = {key: alias for alias, key in self.projects.items()}
 
     def _destination(self, kind, ident, alias=None, card=None):
