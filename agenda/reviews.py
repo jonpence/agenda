@@ -1,5 +1,6 @@
 """A card's append-only review history. Only coverage needs Git objects."""
 import json
+import os
 import re
 import subprocess
 import tomllib
@@ -148,12 +149,21 @@ def problems(root, cards):
             yield f"{card}: {exc}"
 
 
-def _git(root, *args):
+def git_bytes(root, *args):
+    """Use only objects available locally, including in partial clones."""
+    env = dict(os.environ, GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="", GIT_NO_REPLACE_OBJECTS="1",
+               GIT_TERMINAL_PROMPT="0", GIT_OPTIONAL_LOCKS="0")
     try:
-        p = subprocess.run(["git", "-C", root, *args], timeout=20, capture_output=True)
+        p = subprocess.run(["git", "-C", root, *args], timeout=20, capture_output=True, env=env,
+                           stdin=subprocess.DEVNULL)
     except (OSError, subprocess.SubprocessError):
         return None
-    return p.stdout.decode("utf8", "replace") if p.returncode == 0 else None
+    return p.stdout if p.returncode == 0 else None
+
+
+def _git(root, *args):
+    raw = git_bytes(root, *args)
+    return raw.decode("utf8", "replace") if raw is not None else None
 
 
 def resolve(root, ref):
@@ -178,7 +188,7 @@ def compare(root, reviewed, candidate):
     elif ids[0] == ids[1]:
         out["result"] = "identical tree"
     else:
-        paths = _git(root, "diff", "--no-ext-diff", "--no-renames", "--name-only", "-z", reviewed, candidate, "--")
+        paths = _git(root, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", reviewed, candidate, "--")
         if paths is not None:
             out.update(result="changed", paths=paths.rstrip("\0").split("\0"),
                        diff=f"git diff {reviewed} {candidate} --")

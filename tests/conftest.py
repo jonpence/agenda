@@ -1,4 +1,5 @@
 """Default to disposable backlogs, homes and repositories in every test."""
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -43,3 +44,17 @@ def organization(tmp_path, capsys):
     git(tmp_path, "init", "--bare", "-b", "main", "remote.git")
     capsys.readouterr()
     return {**projects, "remote": tmp_path / "remote.git"}
+
+
+@pytest.fixture
+def reader_command(organization, capsys):
+    def invoke(*args, at="compiler", output=True):
+        command = [*args, "--dir", str(organization[at] / "todo")]
+        if output:
+            command.extend(["--format", "json"])
+        code = cli.main(command)
+        out, err = capsys.readouterr()
+        assert code == 0, (out, err)
+        return json.loads(out) if output else out
+
+    return invoke

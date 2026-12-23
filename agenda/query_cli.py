@@ -1,0 +1,128 @@
+"""Run the reader's search engine without importing the desktop interface."""
+from dataclasses import asdict
+import sys
+
+from . import cli, mail
+from .conversations import Conversations
+from .query import FIELDS, Query, QueryError
+from .reader import Reader, SourceUnavailable
+from .references import Resolver, SECTION_PREFIX
+from .saved_searches import SavedSearches, alias
+from .search import SearchIndex
+
+
+def _line(value):
+    # Collapse multiline titles and keep terminal control sequences out of table cells.
+    return "".join(c for c in " ".join(value.split()) if c.isprintable())
+
+
+def _table(headings, rows):
+    def markdown(row):
+        print("| " + " | ".join(cli._md_cell(v) for v in row) + " |")
+
+    if cli.FMT == "markdown":
+        markdown(headings)
+        markdown(["---"] * len(headings))
+        for row in rows:
+            markdown([_line(v) for v in row])
+        return
+    rows = [headings, *(tuple(_line(v) for v in row) for row in rows)]
+    widths = [max(map(len, column)) for column in zip(*rows)]
+    space = max(24, cli.P.width() - sum(widths[:-1]) - 2 * (len(widths) - 1))
+    for i, row in enumerate(rows):
+        cells = [value.ljust(width) for value, width in zip(row[:-1], widths)]
+        line = "  ".join([*cells, cli._clip(row[-1], space)])
+        print(cli.P(line, "bold") if not i else line)
+
+
+def _fields():
+    if cli.FMT == "json":
+        cli.print_json({key: dict(asdict(f), sortable=f.sortable) for key, f in FIELDS.items()})
+        return
+    _table(("field", "format", "sort", "applies to", "description"),
+           ((key, f.format, "yes" if f.sortable else "-", ", ".join(f.types), f.description)
+            for key, f in FIELDS.items()))
+
+
+def _result(hit):
+    # Project keys in Destination can contain absolute paths. Export only the
+    # public label and visible identifiers, never a destination or a raw record.
+    return dict(type=hit.kind.lower(), id=hit.result_id or hit.source.id, label=hit.label,
+                source_id=hit.source.id, section=hit.source.section, title=hit.title,
+                field=hit.field, snippet=hit.snippet, sort_label=hit.sort_label, sort_values=dict(hit.sort_values))
+
+
+def _results(index, query, limit):
+    if query.literal is not None and query.literal.lower().startswith(SECTION_PREFIX):
+        hits, error = index.section_hits(query.literal)
+        if not hits:
+            raise QueryError(error)
+    else:
+        hits = index.run(query)
+        if not hits and query.direct and query.literal.lower().startswith(mail.MESSAGE_PREFIX):
+            raise QueryError("Message link unavailable. Check the link and the selected mailbox.")
+    missing = set(index.unavailable)
+    if any(t.key == "heading" for t in query.terms) and any("heading" in row.unknown for row in index.rows):
+        missing.add("decision headings")
+    results = [_result(hit) for hit in hits[:limit]]
+    if cli.FMT == "json":
+        cli.print_json(dict(total=len(hits), results=results, unavailable=sorted(missing)))
+        return
+    if missing:
+        print("Unavailable: " + _line(", ".join(sorted(missing))), file=sys.stderr)
+    if results:
+        sort = [key for key in query.sort if key.lstrip("-") != "relevance"]
+        headings = ["type", "record", *([", ".join(sort)] if sort else []), "title"]
+        rows = []
+        for row in results:
+            label = row["label"]
+            if row["type"] in ("review", "request", "thread", "message"):
+                label += " " + row["id"]
+            rows.append([row["type"], label, *([row["sort_label"]] if sort else []), row["title"]])
+        _table(headings, rows)
+    if len(results) < len(hits):
+        print(f"{len(results)} of {len(hits)} matches")
+    else:
+        print("1 match" if len(hits) == 1 else f"{len(hits)} matches")
+
+
+def _run(args):
+    if args.limit is not None and (args.limit < 1 or args.fields or args.saved):
+        raise QueryError("Use --limit with a query and a positive number.")
+    if args.fields:
+        return _fields()
+
+    reader = Reader(cli.find_root(args.dir), office=args.office)
+    resolver = Resolver(reader)
+    # Reading standalone mail establishes the identity used to scope local aliases.
+    try:
+        conversations = Conversations(reader.threads())
+    except SourceUnavailable:
+        conversations = None
+    expression = (args.expression or "").strip()
+    if args.saved or expression.startswith("@"):
+        saved = SavedSearches(resolver).read()
+        if args.saved:
+            if cli.FMT == "json":
+                cli.print_json(saved)
+            else:
+                _table(("alias", "expression"), (("@" + k, v) for k, v in saved.items()))
+            return
+        name = alias(expression)
+        if name not in saved:
+            raise QueryError(f"Unknown saved search @{name}. Use --saved to list names in this scope.")
+        expression = saved[name]
+    if not expression:
+        raise QueryError("Enter a query or choose --fields or --saved.")
+    query = Query(expression, resolver.projects)
+    index = SearchIndex(resolver, conversations if conversations is not None else Conversations())
+    if conversations is None:
+        index.unavailable.add("mail")
+    _results(index, query, args.limit)
+
+
+def run(args):
+    try:
+        _run(args)
+    except (QueryError, SourceUnavailable) as exc:
+        raise cli.TodoError(str(exc)) from exc

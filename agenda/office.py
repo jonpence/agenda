@@ -1,5 +1,6 @@
 """Connect local Git backlogs to private offices. Paths never enter office history."""
 import os
+from contextlib import nullcontext
 from pathlib import Path
 import re
 from uuid import uuid4
@@ -21,14 +22,14 @@ def home():
     return base / "offices"
 
 
-def open_store(name, create=False):
+def open_store(name, create=False, *, snapshot=False):
     root = home() / _name(name)
     pin = str(home() / (name + ".identity"))
-    with state.locked(pin):
+    with nullcontext() if snapshot else state.locked(pin):
         expected = state.read(pin, "id", str)
         if expected and not root.is_dir():
             raise OfficeError("Office missing. Restore the original office before continuing")
-        store = Store(root, create=create and not expected)
+        store = Store(root, create=create and not expected, snapshot=snapshot)
         if expected is None:
             if not create:
                 raise OfficeError("Office has not been attached")
@@ -96,9 +97,9 @@ class Connection:
         return ident
 
 
-def connected(B, name):
-    store = open_store(name)
-    with state.locked(_links(store)):
+def connected(B, name, *, snapshot=False):
+    store = open_store(name, snapshot=snapshot)
+    with nullcontext() if snapshot else state.locked(_links(store)):
         return Connection(store, _check(store, B, _connections(store)))
 
 

@@ -10,6 +10,7 @@ the standard library.
 | Coordinate agents in linked worktrees | [Shared numbers and claims](#several-agents-at-once) | Local files under the common Git directory |
 | Discuss work across repositories on one machine | [Post Office](#cross-project-correspondence) | A separate local Git repository |
 | Find changes ready to try | [Human checks](#waiting-for-a-person-to-try-a-change) | The card's status, instructions and Notes |
+| Search work and visible correspondence | [Query from the terminal](#query-from-the-terminal) | The current backlog or connected office, with local saved searches |
 | See what was reviewed and what changed | [Review history](#review-history-that-travels-with-a-card) | Markdown events in `todo/reviews/ID/` |
 
 Commit cards and review files so other checkouts can read them. Linked worktrees
@@ -159,6 +160,7 @@ What, why, where to start.
 | `pick` | The card to do now: most urgent, oldest first, not blocked, not taken, a kind an agent may do. `--claim` takes it. `--routine` offers only cards that need no design choice. |
 | `show ID...` | A card in full, with related cards, decisions, annotations and a review summary when available. |
 | `list` | One line per card, with filters (`--kind`, `--status`, `--file`, `--grep`, `--found`, `--decision`, and more). |
+| `query EXPR` | Search cards, decisions, annotations, reviews and visible mail. Use `--fields` or `--saved` to discover searches. |
 | `new` | Write a card, or many linked cards from one TOML file (`--from-file`). |
 | `wait-for-check` | Record what a person should try and release the card's claims. |
 | `reopen` | Return a waiting card to the work queue with a note about the failure. |
@@ -178,13 +180,30 @@ What, why, where to start.
 | `check` | Validate cards, annotations, decisions and review history. Add `--branches` for local ID conflicts. |
 | `init`, `import` | Make a backlog, or convert a Markdown one. |
 
-The reading commands (`pick`, `next`, `show`, `list`, `notes`, `decisions`, `stale`, `review`) and mail subcommands take
+The reading commands (`pick`, `next`, `show`, `list`, `query`, `notes`, `decisions`, `stale`, `review`) and mail subcommands take
 `--format table|wide|markdown|json` and `--color auto|always|never`. For mail and reviews, use `--body` for literal text, `--body -` for stdin
 and `--body-file` for a file. Card descriptions, notes and human check steps also accept stdin or an existing file path.
 
 Exit codes: 0 done; 1 `check` found problems or a mail wait timed out; 2 a usage error, or no backlog.
 
 ## 4. Scenarios
+
+### Query from the terminal
+
+Find five ready cards by how much work they would free, or start with a saved search.
+The base installation includes the query engine and a set of built-in searches.
+
+```sh
+agenda query 'ready:yes needs:routine sort:-unblocks,priority' --limit 5
+agenda query '@revisit'
+agenda query --fields
+agenda query --saved --office studio
+agenda query '@morning' --office studio --format json
+```
+
+Scripts get an ordered `results` array, a `total` before limiting and an
+`unavailable` list. Check that list before treating an empty result as definitive.
+See [query output, scope and fields](docs/TASKS.md#search-fields-and-saved-queries).
 
 ### Cross-project correspondence
 

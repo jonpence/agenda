@@ -187,6 +187,12 @@ def test_real_waiters_in_linked_worktrees_use_one_mailbox_and_pin_revisions(mail
     waiter = start(repo, "wait", sent["id"], "--timeout", "10")
     reply = receive(start(linked, "reply", sent["id"], "--body", "looks good"))
     assert receive(waiter) == reply
+    link = f"agenda:message/local/{here['id']}/{reply['id']}"
+    assert receive(start(linked, "thread", link)) == [sent, reply]
+    for invalid in (link + "/extra", link[:-1], link + " " + link, link.replace("/local/", "/office/"),
+                    link.replace(here["id"], "0" * 32), link + "\n--office studio"):
+        error = mail("thread", invalid, rc=2)
+        assert "no such" in error and invalid not in error
     assert reply["head"] == sent["head"] == head
     assert mail("thread", sent["id"], d=linked / "todo") == [sent, reply]
     assert git(repo, "status", "--porcelain") == git(linked, "status", "--porcelain") == ""

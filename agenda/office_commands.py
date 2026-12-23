@@ -8,10 +8,20 @@ def _participant(office, message):
     return any(office.store.inboxes[message[key]]["project"] == office.project for key in ("source", "target"))
 
 
+def visible_messages(office):
+    return (m for m in office.store.messages.values() if _participant(office, m))
+
+
 def _visible(office, ident):
     message = office.store.messages.get(ident)
     if not message or not _participant(office, message):
         raise OfficeError("No such message for this project")
+    return message
+
+
+def message(office, ident):
+    """Check a single message without walking unrelated rounds in the same thread."""
+    return describe(office, _visible(office, ident))
 
 
 def _card(office, message):
@@ -24,18 +34,23 @@ def _filter(office, card):
     return card if ":" in card else f"{office.alias(office.project)}:{card}"
 
 
-def _describe(office, message):
+def describe(office, message):
     return dict(message, card=_card(office, message),
                 source_id=message["source"], target_id=message["target"],
                 source=office.label(message["source"]), target=office.label(message["target"]))
 
 
-def _threads(office, card):
+def threads(office, card=None):
     records = office.store.messages
-    wanted = _filter(office, card)
+    wanted = _filter(office, card) if card is not None else None
     return [dict(records[row["id"]], body=records[row["id"]]["body"].splitlines()[0], answer=row["answer"],
                  associated=row["associated"])
             for row in Correspondence(office).for_card(wanted)]
+
+
+def thread(office, ident):
+    _visible(office, ident)
+    return [m for m in office_mail.history(office.store, ident) if _participant(office, m)]
 
 
 def _list(a, office, cli):
@@ -134,10 +149,9 @@ def run(a, B, office):
 
         result = cli._mail_wait(read, a.timeout)
     elif a.action == "threads":
-        result = _threads(office, a.card)
+        result = threads(office, a.card)
     elif a.action == "thread":
-        _visible(office, a.id)
-        result = [m for m in office_mail.history(office.store, a.id) if _participant(office, m)]
+        result = thread(office, a.id)
     else:
         raise OfficeError("Unsupported office mail command")
 
@@ -146,7 +160,7 @@ def run(a, B, office):
             cli.print_json(result)
         return 1
     many = isinstance(result, list)
-    rows = [_describe(office, m) for m in (result if many else [result])]
+    rows = [describe(office, m) for m in (result if many else [result])]
     if cli.FMT == "json":
         cli.print_json(rows if many else rows[0])
     elif not rows:

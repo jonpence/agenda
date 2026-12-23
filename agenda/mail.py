@@ -15,7 +15,25 @@ class MailError(Exception):
 
 
 _ID = re.compile("[0-9a-f]{32}")
+MESSAGE_PREFIX = "agenda:message/"
+MESSAGE_LINK = rf"{MESSAGE_PREFIX}(?:local|office)/{_ID.pattern}/{_ID.pattern}"
 _FIELDS = {"id", "thread", "reply_to", "card", "to", "who", "body", "base", "head", "time"}
+
+
+def message_link(kind, source, ident):
+    """Only opaque identities travel. The receiving checkout supplies its own binding."""
+    return f"{MESSAGE_PREFIX}{kind}/{source}/{ident}"
+
+
+def message_id(value, kind, source):
+    """Accept a bare ID or one complete link to the already selected mail source."""
+    if _ID.fullmatch(value):
+        return value
+    if re.fullmatch(MESSAGE_LINK, value):
+        ident = value.rsplit("/", 1)[1]
+        if message_link(kind, source, ident) == value:
+            return ident
+    raise MailError("no such mail message in this view")
 
 
 @contextmanager

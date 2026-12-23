@@ -76,6 +76,7 @@ Task cards for a repository: one Markdown file per card, sorted, picked, linked 
     {n} show ID              a card (or annotation), its related cards and the annotations that name it
     {n} review ID            review rounds, findings, rechecks and revision coverage
     {n} list [filters]       one line per card (default: the open ones), by priority, then oldest first
+    {n} query EXPR           search visible records with fields or a saved @name, optionally across an office
     {n} new KIND TITLE       a new card with the next free id of that kind (--from-file: many, linked by keys)
     {n} wait-for-check ID --steps TEXT  release claims and record what a person should try
     {n} reopen ID --note TEXT  return a failed human check to the work queue
@@ -102,7 +103,7 @@ Description, Acceptance criteria and Notes. Waiting cards also have a Human chec
 the most urgent. decisions names decision records (todo.toml [decisions] says where they are), which show prints with
 what each left open.
 
-Reading it: pick, next, show, list, notes, decisions, stale, review and mail subcommands take --color auto|always|never (auto: colour only on a
+Reading it: pick, next, show, list, query, notes, decisions, stale, review and mail subcommands take --color auto|always|never (auto: colour only on a
 terminal, NO_COLOR unset) and --format table|wide|markdown|json; ${color} and ${format} set the defaults.
 
 For card text, notes and handoffs, `-` reads stdin and an existing path reads that file. For mail and reviews use --body TEXT,
@@ -539,7 +540,9 @@ class Record:
             unsettled = "\n".join(buf).strip()
         if unsettled is not None and unsettled.rstrip(".").casefold() in ("nothing", "none"):
             unsettled = ""                                         # a record may say so in a word
-        return cls(ident, path, title, unsettled, settled)
+        record = cls(ident, path, title, unsettled, settled)
+        record.body = text
+        return record
 
 
 # --- the backlog ----------------------------------------------------------------------------------------------------
@@ -1232,6 +1235,22 @@ def note_json(n):
     return {**{k: getattr(n, k) for k in NOTE_FIELDS}, "path": n.path, "body": n.body}
 
 
+def item_json(B, item, reader=None, node=None):
+    """Full show result, including the current participant's view of correspondence."""
+    note = item.id in B.notes
+    if note:
+        data = note_json(item)
+    else:
+        data = card_json(B, item, records=True)
+        if events := reviews.load(B.root, item.id):
+            data["review"] = reviews.summary(events)
+    if reader:
+        data.update(reader.identity(node))
+        if not note:
+            data.update(reader.details(node))
+    return data
+
+
 def print_json(obj):
     print(json.dumps(obj, indent=2, ensure_ascii=False))
 
@@ -1324,6 +1343,18 @@ def _office_reader(a, B):
         return Reader.here(B, a.office)
 
 
+def select_cards(backlog, *, status=None, kinds=None, max_priority=None):
+    """The shared list filters. No status selects unfinished work, 'any' includes closed cards."""
+    cards = list(backlog.cards.values())
+    if status != "any":
+        cards = [c for c in cards if (c.status == status if status else c.open)]
+    if kinds:
+        cards = [c for c in cards if c.kind in kinds]
+    if max_priority:
+        cards = [c for c in cards if c.priority <= max_priority]
+    return cards
+
+
 def cmd_list(a):
     B = _load(a)
     reader = _office_reader(a, B)
@@ -1334,13 +1365,7 @@ def cmd_list(a):
         B = reader.view(project)
         a.policy = B.policy
         P.ids = set(B.cards) | set(B.notes)
-    cs = list(B.cards.values())
-    if not a.all:
-        cs = [c for c in cs if (c.status == a.status if a.status else c.open)] if a.status != "any" else cs
-    if a.kind:
-        cs = [c for c in cs if c.kind in a.kind]
-    if a.max_priority:
-        cs = [c for c in cs if c.priority <= a.max_priority]
+    cs = select_cards(B, status="any" if a.all else a.status, kinds=a.kind, max_priority=a.max_priority)
     if a.next:
         cs = [c for c in cs if c.next]
     if a.file:
@@ -1388,16 +1413,21 @@ def _decisions_on(B, what):
                         f"({HOST.doc} 3)")
 
 
+def decision_cards(B):
+    naming = {}
+    for c in sorted(B.cards.values(), key=B.sort_key):
+        for r in c.decisions if c.open else ():
+            naming.setdefault(r, []).append(c.id)
+    return naming
+
+
 def cmd_decisions(a):
     B = _load(a)
     _decisions_on(B, f"{HOST.name} decisions")
     recs = B.records()
     if not recs and B.record_problems():
         raise TodoError(B.record_problems()[0])
-    naming = {}
-    for c in sorted(B.cards.values(), key=B.sort_key):
-        for r in c.decisions if c.open else ():
-            naming.setdefault(r, []).append(c.id)
+    naming = decision_cards(B)
     shown = [r for r in recs.values() if r.open or not a.open]
     counts = {r: len(ids) for r, ids in naming.items()}
     if FMT == "json":
@@ -1659,6 +1689,7 @@ def cmd_handoff(a):
 def cmd_show(a):
     B = _load(a)
     reader = _office_reader(a, B)
+    node = None
     output = []
     for ident in a.ids:
         if reader:
@@ -1670,17 +1701,12 @@ def cmd_show(a):
         elif ":" in ident:
             raise TodoError("Qualified cards require --office")
         it = B.get(ident)
+        if FMT == "json":
+            output.append(item_json(B, it, reader, node))
+            continue
         note = it.id in B.notes
         events = [] if note else reviews.load(B.root, it.id)
         details = reader.details(node) if reader and not note else {}
-        if FMT == "json":
-            data = note_json(it) if note else card_json(B, it, records=True)
-            if events:
-                data["review"] = reviews.summary(events)
-            if reader:
-                data.update(reader.identity(node), **details)
-            output.append(data)
-            continue
         if FMT == "markdown":
             text = md_note(it) if note else md_card(B, it, brief=a.brief)
         elif note:
@@ -3860,24 +3886,24 @@ def _mail_inbox(box, a):
     return _mail_wait(read, a.timeout) if a.wait else read()
 
 
-def _mail_history(box, a):
-    messages = box.read()
+def mail_history(messages, *, message=None, card=None):
+    """One standalone thread, or request summaries for a card or the whole mailbox."""
     replies = {m["reply_to"]: m for m in messages if m["reply_to"]}
     requests = [m for m in messages if not m["reply_to"]]
-    if a.action == "thread":
-        root = next((m["thread"] for m in messages if m["id"] == a.id), None)
+    if message is not None:
+        root = next((m["thread"] for m in messages if m["id"] == message), None)
         if not root:
-            raise TodoError(f"no such mail message: {a.id}")
+            raise TodoError(f"no such mail message: {message}")
         requests = [m for m in requests if m["thread"] == root]
-    else:
-        requests = [m for m in requests if m["card"] == a.card]
+    elif card is not None:
+        requests = [m for m in requests if m["card"] == card]
     # Keep an answer next to its question even when clocks disagree or timestamps coincide.
     starts = {m["id"]: m["time"] for m in requests if m["id"] == m["thread"]}
     requests.sort(key=lambda m: (starts[m["thread"]], m["thread"], m["id"] != m["thread"], m["time"], m["id"]))
     rows = []
     for m in requests:
         answer = replies.get(m["id"])
-        if a.action == "threads":
+        if message is None:
             rows.append({**m, "body": m["body"].splitlines()[0], "answer": answer["id"] if answer else None})
         else:
             rows.append(m)
@@ -3920,7 +3946,7 @@ def _mail_name(name):
 
 
 def cmd_mail(a):
-    from .mail import MailError
+    from .mail import MailError, message_id
 
     B = _load(a)
     action = a.action
@@ -3929,7 +3955,12 @@ def cmd_mail(a):
         if getattr(a, "sender", None) is None:
             a.sender = "main"
         try:
-            return office_commands.run(a, B, office.connected(B, a.office))
+            connection = office.connected(B, a.office)
+            if action == "thread":
+                a.id = message_id(a.id, "office", connection.store.id)
+            return office_commands.run(a, B, connection)
+        except MailError as e:
+            raise TodoError(str(e)) from None
         except KeyboardInterrupt:
             return 130
     if (action in ("say", "outbox", "associate") or getattr(a, "activity", False) or getattr(a, "after", "")
@@ -3963,8 +3994,11 @@ def cmd_mail(a):
             result = _mail_inbox(box, a)
         elif action == "wait":
             result = _mail_wait(lambda: box.answer(a.id), a.timeout)
+        elif action == "thread":
+            ident = message_id(a.id, "local", box.identity())
+            result = mail_history(box.read(), message=ident)
         else:
-            result = _mail_history(box, a)
+            result = mail_history(box.read(), card=a.card)
     except KeyboardInterrupt:
         if waiting:
             return 130
@@ -4038,12 +4072,17 @@ def _mail_commands(sub_parser):
     p.add_argument("--after", default="", metavar="ID", help="activity cursor within the request")
     p.add_argument("id", metavar="REQUEST")
     p.add_argument("--timeout", type=_seconds, metavar="SECONDS", help="exit 1 after this long (default: wait indefinitely)")
-    command("thread", "read all questions and answers in one thread").add_argument("id", metavar="MESSAGE")
+    command("thread", "read a thread by message ID or copied message link").add_argument("id", metavar="MESSAGE")
     p = command("associate", "attach a local card to a participating office conversation")
     p.add_argument("id", metavar="REQUEST")
     p.add_argument("card", metavar="CARD")
     p.add_argument("--remove", action="store_true", help="retire this association")
     command("threads", "list threads and their requests for a card").add_argument("card", metavar="CARD")
+
+
+def cmd_query(a):
+    from .query_cli import run
+    return run(a)
 
 
 def build(prog=None):
@@ -4057,23 +4096,35 @@ def build(prog=None):
                                       epilog=epilog, formatter_class=HelpFormatter)
         p.add_argument("--dir", metavar="PATH", default=argparse.SUPPRESS if group else None,
                        help="the backlog folder (default: found as below)")
-        if not group and name in ("show", "list", "pick", "brief", "check"):
+        if not group and name in ("show", "list", "pick", "brief", "check", "query"):
             p.add_argument("--office", metavar="NAME", help="resolve cards in a connected private office")
         if not group and name == "list":
             p.add_argument("--project", metavar="ALIAS", help="read this project's backlog with --office")
-        if group or name in ("pick", "next", "show", "list", "notes", "decisions", "stale", "review"):
+        if group or name in ("pick", "next", "show", "list", "notes", "decisions", "stale", "review", "query"):
             p.add_argument("--color", choices=COLORS, default=None,
                            help="colour: auto (the default: only on a terminal, unless NO_COLOR is set), always, "
                                 f"never; ${color_env} sets the default")
+            detail = "ordered results and unavailable sources" if name == "query" else "each card's fields, body and path"
             p.add_argument("--format", choices=FORMATS, default=None,
                            help="table (the default), wide (titles never clipped), markdown (to paste), json (for "
-                                f"scripts: each card's fields, body and path); ${format_env} sets the default")
+                                f"scripts: {detail}); ${format_env} sets the default")
         return p
 
     description = DESCRIPTION.format(n=HOST.name, to=HOST.to_metavar.split("|")[0], color=color_env, format=format_env,
                                      which=HOST.which, doc=HOST.doc)
     ap = argparse.ArgumentParser(prog=prog, description=description, epilog=epilog, formatter_class=HelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True, metavar="<command>")
+
+    p = sub_parser("query", "search cards, decisions, reviews and visible mail",
+                   'Run a reader search without a window. Quote the expression as one argument, for example '
+                   '"ready:yes sort:-unblocks,priority" or "@morning". For a leading minus put options first '
+                   'and use -- before the expression.')
+    mode = p.add_mutually_exclusive_group(required=True)
+    mode.add_argument("expression", nargs="?", metavar="QUERY", help="literal text, a field expression or @name")
+    mode.add_argument("--fields", action="store_true", help="list fields, types and sorting support without a backlog")
+    mode.add_argument("--saved", action="store_true", help="list saved searches for this participant and mailbox")
+    p.add_argument("--limit", type=int, metavar="N", help="return the first N matches after sorting")
+    p.set_defaults(func=cmd_query)
 
     p = sub_parser("pick", "the card to do now: highest priority, oldest first, not blocked, an agent's kind",
                    "Print the card to work on now: the open card with the most urgent priority (1 first), oldest first "

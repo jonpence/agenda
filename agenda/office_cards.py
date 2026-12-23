@@ -37,6 +37,11 @@ class Reader:
     def alias(self, project):
         return self.store.projects[project]["alias"]
 
+    def folder_aliases(self, folder):
+        """Compare a move stub with known bindings without opening a path from prose."""
+        return [alias for alias, key in self._aliases.items()
+                if isinstance(self._paths.get(key), dict) and self._paths[key].get("backlog") == folder]
+
     def node(self, reference):
         alias, sep, ident = reference.partition(":")
         return (self.project(alias), ident) if sep else (self.local, reference)
@@ -176,6 +181,7 @@ class Correspondence:
         answers = {m["request"]: m["id"] for m in store.messages.values()
                    if m["kind"] == "reply" and m["id"] not in store.resolutions}
         self._cards = defaultdict(list)
+        self._requests = []
         for m in store.messages.values():
             if m["kind"] != "request":
                 continue
@@ -187,18 +193,19 @@ class Correspondence:
             row = dict(id=m["id"], thread=m["thread"], card=origin, associated=sorted(others),
                        source=connection.label(m["source"]), target=connection.label(m["target"]),
                        answer=answers.get(m["id"]))
-            for card in others | {origin}:
-                self._cards[card].append(row)
+            self._requests.append(row)
 
         def order(row):
             root, ident = row["thread"], row["id"]
             return store.messages[root]["time"], root, ident != root, store.messages[ident]["time"], ident
 
-        for rows in self._cards.values():
-            rows.sort(key=order)
+        self._requests.sort(key=order)
+        for row in self._requests:
+            for card in {row["card"], *row["associated"]}:
+                self._cards[card].append(row)
 
-    def for_card(self, card):
-        return self._cards.get(card, [])
+    def for_card(self, card=None):
+        return self._requests if card is None else self._cards.get(card, [])
 
 
 def associate(a, backlog, connection):

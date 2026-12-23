@@ -1,0 +1,473 @@
+"""Structured reader queries. One vocabulary for validation, help, completion and ordering."""
+from dataclasses import dataclass, field as default_field
+from datetime import UTC, date, datetime
+from difflib import get_close_matches
+import re
+
+from . import mail
+from .references import SECTION_PREFIX
+
+
+class QueryError(ValueError):
+    pass
+
+
+TYPES = ("card", "decision", "annotation", "review", "thread", "request", "message")
+MAIL = TYPES[-3:]
+CARD = ("card",)
+REVIEW = ("review",)
+NOTE = ("annotation",)
+DECISION = ("decision",)
+BOOL = ("yes", "no")
+SCALARS = ("date", "number", "duration")
+
+
+@dataclass(frozen=True)
+class Field:
+    types: tuple
+    description: str
+    format: str
+    choices: tuple
+
+    @property
+    def sortable(self):
+        return self.format != "text"
+
+    @property
+    def hint(self):
+        if self.choices:
+            return " / ".join(self.choices)
+        return {"text": 'contains   "two words"', "number": "1..3, >=2", "date": "YYYY-MM-DD, >=, ..",
+                "duration": ">3d, 1h..2w", "revision": "commit prefix"}.get(self.format, "exact value")
+
+
+FIELDS = {}
+
+
+def field(name, types, description, fmt="value", choices=()):
+    FIELDS[name] = Field(types, description, fmt, BOOL if fmt == "bool" else choices)
+
+
+field("type", TYPES, "Kind of result", choices=TYPES)
+field("project", TYPES, "Project or originating project of a request")
+field("id", TYPES, "Local or qualified record ID")
+field("title", TYPES, "Title or caption", "text")
+field("body", TYPES, "Record text", "text")
+field("created", TYPES, "Date created", "date")
+field("activity", TYPES, "Latest recorded visible activity", "date")
+field("age", TYPES, "Time since creation", "duration")
+field("idle", TYPES, "Time since latest activity", "duration")
+field("mentions", TYPES, "Reference in visible text")
+field("backlinks", TYPES, "Number of incoming links", "number")
+field("name", CARD, "Short card name")
+field("kind", CARD, "Card kind")
+field("status", CARD, "Card status", choices=("open", "active", "waiting", "done", "dropped", "moved"))
+field("priority", CARD, "Priority, lowest number first", "number")
+field("size", CARD, "Estimated size")
+field("needs", CARD, "Work needed", choices=("design", "routine"))
+field("started", CARD, "Date started", "date")
+field("done", CARD, "Completion date", "date")
+field("claimant", CARD, "Live claimant")
+field("file", CARD + REVIEW, "Repository-relative file")
+field("depends", CARD, "Prerequisite card")
+field("blocker", CARD, "Current blocker")
+field("relates", CARD, "Related card")
+field("found", CARD, "Discovered while working on")
+field("decision", CARD, "Decision cited")
+field("verdict", CARD, "Criterion verdict", choices=("met", "unmet", "unchecked"))
+field("desk", CARD, "On the human Desk", choices=("yes", "no", "decision", "check"))
+field("next", CARD, "Marked next", "bool")
+field("ready", CARD, "Available to pick", "bool")
+field("claimed", CARD, "Has a live claim", "bool")
+field("blocked", CARD, "Has a blocker", "bool")
+field("unblocks", CARD, "Cards with this sole blocker", "number")
+field("stale", CARD, "Stale by the Git change threshold", "bool")
+field("mail", CARD, "Linked correspondence")
+field("review", CARD, "Recorded review events")
+for key in ("description", "criteria", "notes", "check"):
+    field(key, CARD, "Human check" if key == "check" else key.capitalize(), "text")
+field("heading", DECISION, "Section heading", "text")
+field("unsettled", DECISION, "Still open question", "text")
+field("cited-by", DECISION, "Card citing this decision")
+field("card", NOTE + REVIEW + MAIL, "Linked card")
+field("author", NOTE + REVIEW + MAIL, "Recorded author")
+field("pinned", NOTE, "Pinned annotation", "bool")
+field("handoff", NOTE, "Handoff annotation", "bool")
+field("event", REVIEW, "Review event", choices=("report", "round", "finding", "fix", "recheck", "dismiss", "correct", "merge"))
+field("round", REVIEW, "Review round ID")
+field("finding", REVIEW, "Finding ID")
+field("severity", REVIEW, "Finding severity", choices=("low", "medium", "high", "critical"))
+field("line", REVIEW, "File line", "number")
+field("revision", REVIEW, "Base or head commit", "revision")
+field("result", REVIEW, "Recheck outcome", choices=("pass", "fail"))
+field("unresolved", REVIEW, "Finding still open", "bool")
+field("disposition", REVIEW, "Current finding status")
+for key in ("scope", "checks", "omitted", "expected"):
+    field(key, REVIEW, "Review " + key, "text")
+field("from", MAIL, "Sender address")
+field("to", MAIL, "Recipient address")
+field("inbox", MAIL, "Either inbox")
+field("direction", MAIL, "Direction from this project", choices=("incoming", "outgoing"))
+field("subject", MAIL, "Opening line of the request", "text")
+field("origin", MAIL, "Originating card")
+field("associated", MAIL, "Associated card")
+field("answered", MAIL, "Has a final answer", "bool")
+field("waiting", MAIL, "Project owing the final answer", choices=("us", "them"))
+field("role", ("message", "thread"), "Letter role", choices=("request", "followup", "answer", "superseded"))
+field("rounds", ("thread",), "Visible request rounds", "number")
+field("messages", ("thread", "request"), "Visible letters", "number")
+field("response-time", MAIL, "Request to final answer", "duration")
+
+
+def timestamp(value):
+    if not value:
+        return None
+    try:
+        dt = datetime.fromisoformat(str(value))
+        return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
+    except (ValueError, OverflowError):
+        return None
+
+
+def scalar(fmt, raw):
+    try:
+        if fmt == "date":
+            return date.fromisoformat(raw)
+        if fmt == "number" and raw.isdecimal():
+            return int(raw)
+        if fmt == "duration" and (m := re.fullmatch(r"(\d+)([smhdw])", raw)):
+            return int(m[1]) * dict(s=1, m=60, h=3600, d=86400, w=604800)[m[2]]
+    except ValueError:
+        pass
+    raise QueryError(f"Invalid {fmt} “{raw}”. Use " + {"number": "1..3", "date": "YYYY-MM-DD", "duration": "3d or 12h"}[fmt])
+
+
+def compare(fmt, raw):
+    if ".." in raw:
+        lo, _, hi = raw.partition("..")
+        a, b = scalar(fmt, lo), scalar(fmt, hi)
+        if a > b:
+            raise QueryError("Put the lower end of the range first.")
+        return lambda v: a <= v <= b
+    op, value = re.fullmatch(r"(<=|>=|<|>|=)?(.*)", raw).groups()
+    n = scalar(fmt, value)
+    return {"<=": lambda v: v <= n, ">=": lambda v: v >= n, "<": lambda v: v < n,
+            ">": lambda v: v > n, "=": lambda v: v == n}[op or "="]
+
+
+def lookup(key):
+    if key not in FIELDS:
+        close = get_close_matches(key, FIELDS, n=1)
+        hint = f"Try {close[0]}:" if close else "See query --fields or type ? in the reader."
+        raise QueryError(f"Unknown field “{key}”. {hint}")
+    return FIELDS[key]
+
+
+@dataclass(frozen=True)
+class Term:
+    key: str
+    value: str
+    negative: bool
+    present: bool
+    test: object
+    pattern: object
+
+
+def term(token):
+    neg = token.startswith("-")
+    raw = token[1:] if neg else token
+    key, sep, value = raw.partition(":")
+    if not sep or raw.startswith('"'):
+        key, value = "", raw
+    key = key.casefold()
+    value = value.removeprefix('"').removesuffix('"').replace(r'\"', '"').replace("\\\\", "\\")
+    if not value or (sep and not key and not raw.startswith('"')):
+        raise QueryError(f"Complete “{token}”. See query --fields or use Ctrl+Space in the reader.")
+    present = key == "has"
+    if present:
+        key = value.casefold()
+    field = lookup(key) if key else None
+    if present:
+        return Term(key, "", neg, True, None, None)
+    fmt = field.format if field else "text"
+    folded = value.casefold()
+    if field and field.choices and folded not in field.choices:
+        raise QueryError(f"Invalid {key} “{value}”. Try {field.hint}.")
+    pattern = None
+    if fmt in SCALARS:
+        test = compare(fmt, folded)
+    elif fmt == "text":
+        pattern = re.compile(re.escape(value), re.I)
+        test = pattern.search
+    elif fmt == "revision":
+        def test(v):
+            return v.casefold().startswith(folded)
+    else:
+        def test(v):
+            return str(v).casefold() == folded
+    return Term(key, value, neg, False, test, pattern)
+
+
+TOKEN = re.compile(r'(?:[^\s()"]|"(?:[^"\\]|\\.)*")+|[()]')
+FIELD_TOKEN = re.compile(r"(?:^|[\s(])-?[a-zA-Z][\w-]*:")
+QUALIFIED = re.compile(r"[\w.-]+:(?:[a-z]+-\d+|\d{4,})", re.I)
+
+
+def quote(text):
+    if re.search(r'[\s()"\\:]', text) or text.startswith("-") or text.upper() == "OR":
+        return '"' + text.replace("\\", "\\\\").replace('"', r'\"') + '"'
+    return text
+
+
+def tokenize(text):
+    end = 0
+    for match in TOKEN.finditer(text):
+        if text[end:match.start()].strip():
+            raise QueryError("Close the quoted phrase with a double quote.")
+        end = match.end()
+        yield match[0]
+    if text[end:].strip():
+        raise QueryError("Close the quoted phrase with a double quote.")
+
+
+def literal_query(text, projects):
+    """Return the literal needle, or None when field syntax is active."""
+    if QUALIFIED.fullmatch(text) and text.partition(":")[0] in projects:
+        return text
+    if text.startswith("literal:"):
+        return text[8:].lstrip()
+    if (text.lower().startswith((SECTION_PREFIX, mail.MESSAGE_PREFIX)) or not FIELD_TOKEN.search(text)
+            or (QUALIFIED.fullmatch(text) and text.split(":")[0].lower() not in FIELDS)):
+        return text
+    return None
+
+
+class Query:
+    """Keep literal search intact. A field or the explicit query prefix enables grammar."""
+    def __init__(self, text, projects=()):
+        text = text.strip()
+        self.literal = literal_query(text, projects)
+        self.sort = []
+        self.terms = []
+        self.tokens = []
+        self.types = set()
+        self.pattern = None
+        self.direct = text.lower().startswith((SECTION_PREFIX, mail.MESSAGE_PREFIX))
+        if self.literal is not None:
+            if self.literal:
+                self.pattern = re.compile(re.escape(self.literal), re.I)
+            return
+        text = text.removeprefix("query:").strip()
+        for token in tokenize(text):
+            if token.lower().startswith("sort:"):
+                if self.sort:
+                    raise QueryError("Use one sort list, e.g. sort:priority,-created.")
+                for name in token[5:].lower().split(","):
+                    key = name.removeprefix("-")
+                    if key != "relevance" and not lookup(key).sortable:
+                        raise QueryError(f"Cannot sort by {key}. Try sort:created.")
+                    self.sort.append(name)
+            else:
+                self.tokens.append(token)
+        if len(self.tokens) > 256:
+            raise QueryError("Use at most 256 search terms.")
+        self.pos = 0
+        self.tree = self._parse() if self.tokens else ()
+        if self.pos != len(self.tokens):
+            raise QueryError("Unexpected closing parenthesis.")
+        if not self.terms and not self.sort:
+            raise QueryError("Enter a query or choose a filter.")
+        words = [t.value for t in self.terms if t.pattern and not t.negative]
+        if words:
+            self.pattern = re.compile("|".join(map(re.escape, words)), re.I)
+        # Offer extra result types only for deliberate searches for those records.
+        for t in self.terms:
+            if t.key == "type" and not t.negative:
+                self.types.add(t.value.lower())
+            elif t.key and len(FIELDS[t.key].types) == 1:
+                self.types.update(FIELDS[t.key].types)
+
+    @property
+    def needs_stale(self):
+        return any(t.key == "stale" for t in self.terms) or any(k.lstrip("-") == "stale" for k in self.sort)
+
+    def _parse(self, depth=0):
+        if depth > 24:
+            raise QueryError("Use fewer nested groups.")
+        groups, group = [], []
+        while self.pos < len(self.tokens):
+            token = self.tokens[self.pos]
+            if token == ")":
+                break
+            self.pos += 1
+            if token.upper() == "OR":
+                if not group:
+                    raise QueryError("Add a condition before OR.")
+                groups.append(group)
+                group = []
+            elif token == "(":
+                group.append(self._parse(depth+1))
+                if self.pos == len(self.tokens):
+                    raise QueryError("Close the group with ).")
+                self.pos += 1
+            else:
+                item = term(token)
+                self.terms.append(item)
+                group.append(item)
+        if not group:
+            raise QueryError("Missing condition in the group or after OR.")
+        return groups + [group]
+
+    def expression(self, *, sort=None, extra=None):
+        if self.direct:
+            return self.literal
+        tokens = self.tokens[:] if self.literal is None else ([quote(self.literal)] if self.literal else [])
+        if extra:
+            if any(t.upper() == "OR" for t in tokens):
+                tokens = ["(", *tokens, ")"]
+            tokens.append(extra)
+        order = self.sort if sort is None else sort
+        if order:
+            tokens.append("sort:" + ",".join(order))
+        text = " ".join(tokens)
+        return text if FIELD_TOKEN.search(text) else "query: " + text
+
+    def filters(self):
+        """One removable chip per top-level condition. Never split alternatives."""
+        if not self.tokens:
+            return []
+        depth, start = 0, 0
+        groups = []
+        for i, token in enumerate(self.tokens):
+            if token == "(": depth += 1
+            elif token == ")": depth -= 1
+            elif token.upper() == "OR" and not depth:
+                return [(" ".join(self.tokens), [])]
+            if not depth:
+                groups.append((" ".join(self.tokens[start:i+1]), self.tokens[:start] + self.tokens[i+1:]))
+                start = i+1
+        return groups
+
+
+@dataclass(frozen=True)
+class SortValue:
+    """Keep the comparison key, the source value and the short reader label distinct."""
+    key: object
+    value: object
+    label: str
+
+
+@dataclass
+class Row:
+    """One independently matchable unit. The record retains the exact destination and passage."""
+    record: object
+    kind: str
+    values: dict
+    passages: dict
+    group: str = ""
+    unknown: tuple = ()
+    spans: dict = default_field(default_factory=dict)
+
+    def values_for(self, key, now):
+        if key in self.unknown:
+            return []
+        if key in ("age", "idle"):
+            value = self.values.get("created" if key == "age" else "activity")
+            return [(now - value).total_seconds()] if value else []
+        raw = self.values.get(key)
+        items = raw if isinstance(raw, (tuple, list, set)) else [raw]
+        return [v for v in items if v is not None and v != ""]
+
+    def match(self, t, now):
+        """Only known, applicable text can be treated as an empty string."""
+        key = t.key
+        if key and (self.kind not in FIELDS[key].types or key in self.unknown):
+            return None
+        values = self.values_for(key, now)
+        if key == "id" and ":" in t.value:
+            values = [f"{self.values['project']}:{self.values['id']}"]
+        passages = self.passages.get(key, ())
+        if t.present:
+            return (4, None, None) if bool(values or any(p.text for p in passages)) != t.negative else None
+        if not key:
+            values = [self.values["id"], self.record.label, self.record.title]
+            passages = self.passages["body"]
+        elif not values and not passages and FIELDS[key].format != "text":
+            return None
+        for i, v in enumerate(values):
+            if t.test(v.date() if isinstance(v, datetime) else v):
+                if t.negative:
+                    return None
+                if key in self.spans or (not key and i == 2 and "title" in self.spans):
+                    p, start = self.spans[key or "title"][i if key else 0]
+                    a, b = t.pattern.search(v).span()
+                    return 2, p, (start + a, start + b)
+                if key:
+                    return (4, None, None)
+                rank = 0 if i < 2 and v.casefold() == t.value.casefold() else (1 if i < 2 else 2)
+                if i == 2 and self.passages.get("title"):
+                    p = self.passages["title"][0]
+                    return rank, p, t.pattern.search(v).span()
+                return rank, None, None
+        for p in passages:
+            if found := t.pattern.search(p.text):
+                return None if t.negative else (2 if key == "title" else 3, p, found.span())
+        return (4, None, None) if t.negative else None
+
+    def evaluate(self, tree, now):
+        if not tree:
+            return 4, None, None
+        for group in tree:
+            best = (5, None, None)
+            for item in group:
+                match = self.match(item, now) if isinstance(item, Term) else self.evaluate(item, now)
+                if match is None:
+                    break
+                if match[0] < best[0]:
+                    best = match
+            else:
+                return best
+
+    def order(self, name, rank, now):
+        if name == "relevance":
+            return SortValue(rank, rank, "")
+        values = self.values_for(name, now) if self.kind in FIELDS[name].types else ()
+        if not values:
+            return SortValue(None, None, "—")
+        v = values[0]
+        if isinstance(v, datetime):
+            return SortValue(v, v.isoformat(), v.date().isoformat())
+        if FIELDS[name].format == "duration":
+            for scale, suffix in ((86400, "d"), (3600, "h"), (60, "m"), (1, "s")):
+                if v >= scale or scale == 1:
+                    return SortValue(v, v, f"{v/scale:.1f}{suffix}")
+        if name == "severity":
+            return SortValue(FIELDS[name].choices.index(v), v, v)
+        return SortValue(v.casefold() if isinstance(v, str) else v, v, str(v))
+
+
+def matching(rows, query, now=None):
+    now = now or datetime.now(UTC)
+    matches = []
+    order = query.sort or ["relevance"]
+    for row in rows:
+        if row.kind in ("annotation", "request") and row.kind not in query.types:
+            continue
+        match = row.evaluate(query.tree, now)
+        if match:
+            values = [row.order(key.lstrip("-"), match[0], now) for key in order]
+            matches.append((row, match, values))
+    matches.sort(key=lambda m: (m[0].kind, m[0].record.label, m[0].values["id"], m[0].record.source.id))
+    for i, key in reversed(list(enumerate(order))):
+        present, missing = [], []
+        for entry in matches:
+            (missing if entry[2][i].key is None else present).append(entry)
+        present.sort(key=lambda m, index=i: m[2][index].key, reverse=key.startswith("-"))
+        matches = present + missing
+    seen = set()
+    for row, (_, passage, span), values in matches:
+        if row.group:
+            if row.group in seen:
+                continue
+            seen.add(row.group)
+        yield row, passage, span, values

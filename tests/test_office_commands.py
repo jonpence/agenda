@@ -5,6 +5,8 @@ import subprocess
 import pytest
 
 from agenda import cli
+from agenda.reader import Reader
+from agenda.references import Resolver
 
 
 @pytest.fixture
@@ -62,7 +64,7 @@ def test_requests_activity_and_final_answers_keep_the_originating_card(mail, org
     assert "already answered" in mail("library", "say", ident, "--body", "Again", rc=2)
 
 
-def test_projects_only_see_their_own_rounds_and_cannot_speak_for_others(mail):
+def test_projects_only_see_their_own_rounds_and_cannot_speak_for_others(mail, organization):
     first = mail("compiler", "send", "T-1", "--to", "library:main", "--body", "Only for the library")
     ident = first["id"]
     assert mail("editor", "inbox") == mail("editor", "outbox") == []
@@ -76,6 +78,12 @@ def test_projects_only_see_their_own_rounds_and_cannot_speak_for_others(mail):
     assert mail("compiler", "reply", ident, "--body", "No", rc=2)
     follow = mail("compiler", "send", "T-1", "--thread", ident, "--to", "editor:main", "--body", "For the editor")
     assert mail("editor", "thread", follow["id"]) == [follow]
+    sender = Resolver(Reader(organization["compiler"] / "todo", office="studio"))
+    assert mail("editor", "thread", sender.message_link(follow["id"])) == [follow]
+    hidden = sender.message_link(ident)
+    error = mail("editor", "thread", hidden, rc=2)
+    assert error == mail("editor", "thread", sender.message_link(follow["id"]).replace(follow["id"], "0" * 32), rc=2)
+    assert ident not in error and "library" not in error
     assert mail("library", "thread", ident) == [first]
     assert mail("compiler", "thread", ident) == [first, follow]
     assert mail("editor", "threads", "T-1") == []

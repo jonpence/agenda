@@ -1,0 +1,282 @@
+"""Use disposable records to exercise real relationships, dates and visibility."""
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+import subprocess
+
+import pytest
+
+from agenda.conversations import Conversations
+from agenda.query import FIELDS, Query, QueryError
+from agenda.reader import Reader
+from agenda.references import Resolver
+from agenda.saved_searches import SavedSearches
+from agenda.search import SearchIndex
+
+
+def snapshot(repos, name="compiler", office=None, mail=False):
+    reader = Reader(repos[name] / "todo", office=office)
+    return SearchIndex(Resolver(reader), Conversations(reader.threads() if office or mail else ()))
+
+
+@pytest.mark.parametrize("text", ["priorty:high", "sort:body", "priority:3..1", 'body:"bad', "status:broken",
+                                  "priority:<", "created:2025-02-29", "type:card OR", "type:card ()", "has:bad",
+                                  "type:card (open", "type:card )", "idle:4", "sort:bad", "query: OR a"])
+def test_errors_never_broaden_queries(text):
+    with pytest.raises(QueryError):
+        Query(text)
+
+
+def test_plain_queries_and_grouping():
+    for text in ("two words", "press:T-12", "T-1", "press:0001", "two OR three"):
+        assert Query(text).literal == text
+    assert Query("literal: type:card").literal == "type:card"
+    assert Query("review:T-1", ("review",)).literal == "review:T-1"
+    q = Query('type:card (status:open OR status:active) "red ink" sort:-priority,created')
+    assert q.sort == ["-priority", "created"]
+    assert len(q.filters()) == 3
+    assert q.filters()[1][1] == ["type:card", '"red ink"']
+    assert Query("query: a OR b").expression(extra="priority:2") == "( a OR b ) priority:2"
+
+
+def test_cards_sections_decisions_notes_and_ordering(organization, reader_command):
+    run = reader_command
+    root = organization["compiler"] / "todo"
+    with (root / "todo.toml").open("a", encoding="utf8") as f:
+        f.write('\n[decisions]\npath = "records"\n')
+    (root / "records").mkdir()
+    (root / "records/0001-paper.md").write_text("# Paper\n\n## Not settled\n\n- Cotton weight\n")
+    run("new", "T", "Print", "--depends", "T-1", "--decisions", "0001", "--priority", "1",
+        "--description", "Review T-1", "--accept", "Keep the red ink", "--size", "S", output=False)
+    run("new", "T", "Cover", "--depends", "T-1", "T-2", "--priority", "2", output=False)
+    run("annotate", "T-2", "--title", "Finish", "--note", "Review the foil", "--author", "press", output=False)
+    index = snapshot(organization)
+    find = index.find
+    assert [h.source.id for h in find("type:card sort:priority,-created")] == ["T-2", "T-3", "T-1"]
+    assert [h.source.id for h in find("type:card sort:-size,priority")] == ["T-2", "T-3", "T-1"]
+    assert [h.source.id for h in find("type:card sort:size,priority")] == ["T-2", "T-3", "T-1"]
+    assert [h.source.id for h in find("priority:1..2 -size:M")] == ["T-2"]
+    assert [h.source.id for h in find("priority:1..2 -has:size")] == ["T-3"]
+    assert [h.source.id for h in find("ready:yes unblocks:1 backlinks:>=3")] == ["T-1"]
+    assert len(find("has:blocker blocked:yes depends:T-1")) == 2
+    hit, = find('mentions:T-1 criteria:"red ink" decision:0001')
+    assert hit.original[slice(*hit.span)] == "red ink"
+    note, = find("type:annotation author:press card:T-2 foil")
+    assert index.preview(note).text == "Review the foil" and note.field == "N-1"
+    assert not find("type:annotation mentions:T-1")
+    assert not find("type:annotation backlinks:>=0")
+    assert not find("type:card foil")
+    question, = find("type:decision has:unsettled cited-by:T-2 unsettled:cotton")
+    assert question.original[slice(*question.span)] == "Cotton"
+    pytest.importorskip("markdown_it")
+    heading, = find('type:decision heading:"Not settled"')
+    assert heading.original[slice(*heading.span)] == "Not settled"
+
+
+def test_negative_text_includes_empty_applicable_sections_only(organization, reader_command):
+    run = reader_command
+    root = organization["compiler"] / "todo"
+    with (root / "todo.toml").open("a", encoding="utf8") as config:
+        config.write('\n[decisions]\npath = "records"\n')
+    (root / "records").mkdir()
+    (root / "records/0001-ink.md").write_text("# Ink\n")
+    run("new", "T", "With notes", "--note", "Merged yesterday", "--size", "M", output=False)
+    run("new", "T", "Different notes", "--note", "Tested", "--size", "S", output=False)
+    run("new", "T", "Omitted section", output=False)
+    path = root / "T-4.md"
+    path.write_text(path.read_text().split("## Notes")[0])
+    index = snapshot(organization)
+
+    def ids(expr):
+        return {h.source.id for h in index.find(expr)}
+
+    assert ids("notes:merged") == {"T-2"}
+    assert ids("-notes:merged") == {"T-1", "T-3", "T-4"}
+    assert ids("has:notes -notes:merged") == {"T-3"}
+    assert ids("-has:notes") == {"T-1", "T-4"}
+    assert ids("-size:M") == {"T-3"}
+    assert ids("-unsettled:ink") == {"0001"}
+    assert ids("type:decision -notes:merged") == set()
+    decision = next(row for row in index.rows if row.kind == "decision")
+    decision.unknown = (*decision.unknown, "unsettled")
+    assert not ids("-unsettled:ink") and not ids("-has:unsettled")
+    SavedSearches(index.resolver).change("pending", query="type:card (-notes:merged OR size:S) sort:id")
+    assert [row["id"] for row in run("query", "@pending")["results"]] == ["T-1", "T-3", "T-4"]
+
+
+def test_review_fix_is_unresolved_until_verified(organization, reader_command):
+    def event(kind, ident, *args):
+        reader_command("review", "T-1", kind, "--who", "reviewer", "--event", ident, "--body", "Report", *args)
+
+    event("round", "first", "--base", "HEAD", "--head", "HEAD", "--scope", "Data",
+          "--checks", "Small input", "--omitted", "Large batches")
+    event("finding", "last-row", "--round", "first", "--severity", "high", "--file", "input.txt",
+          "--line", "101", "--expected", "Keep the final record")
+    event("fix", "fixed", "--head", "HEAD", "--finding", "last-row")
+    index = snapshot(organization)
+    hit, = index.find('unresolved:yes disposition:"awaiting recheck" severity:high line:>=100 expected:final')
+    assert hit.source.id == "last-row" and hit.original[slice(*hit.span)] == "final"
+    assert index.find("checks:small omitted:large scope:data has:revision")
+    event("recheck", "checked", "--head", "HEAD", "--finding", "last-row", "--result", "pass")
+    current = snapshot(organization)
+    assert not current.find("unresolved:yes")
+    assert current.find("disposition:verified unresolved:no")
+    assert current.find("result:pass finding:last-row")
+
+
+def test_mail_terms_apply_to_the_same_visible_letter_and_round(organization, reader_command):
+    run = reader_command
+    run("office", "init", "studio")
+    for name in ("compiler", "library", "editor"):
+        run("office", "join", "studio", "--as", name, at=name)
+    args = ("--office", "studio")
+
+    def ask(body, *extra, to="editor:main"):
+        return run("mail", "send", "T-1", "--to", to, "--body", body, *extra, *args)["id"]
+
+    hidden = ask("Secret opening", "--who", "hidden-author", to="library:main")
+    first = ask("First proof", "--thread", hidden)
+    run("mail", "reply", first, "--body", "Approved", *args, at="editor")
+    second = ask("More paper?\nCheck the fold.", "--thread", hidden)
+    follow = run("mail", "say", second, "--body", "Which edition?", *args, at="editor")["id"]
+    index = snapshot(organization, "editor", "studio")
+    assert hidden not in repr(index.rows)
+    assert "hidden-author" not in index.suggestions("author")
+    assert not index.find("type:request waiting:us proof")
+    assert not index.find("type:thread waiting:us proof")
+    assert not index.find("type:thread from:compiler:main edition")
+    hit, = index.find("type:request waiting:us direction:incoming fold messages:2 sort:created")
+    assert hit.source.id == second and index.preview(hit).text.endswith("fold.")
+    message, = index.find("type:message from:editor:main role:followup waiting:us edition")
+    assert message.source.id == follow
+    thread, = index.find("type:thread rounds:2 messages:4 edition")
+    assert thread.source.id == follow and thread.result_id == first
+    assert index.preview(thread).text == "Which edition?"
+    assert len(index.find("type:request response-time:>=0s answered:yes")) == 1
+    assert len(index.find("type:card has:mail")) == 1
+    assert len(index.find("type:request waiting:us OR type:card ready:yes")) == 4
+    assert not index.find("type:request waiting:them")
+    assert index.suggestions("from") == ["compiler:main", "editor:main"]
+    assert len(index.find("type:request subject:paper")) == 1
+    assert len(index.find("type:request sort:-activity")) == 2
+    assert index.find("type:request sort:-activity")[0].source.id == second
+    assert index.find("type:message sort:created")[0].source.id == first
+    assert len(index.find("type:message inbox:editor:main card:compiler:T-1")) == 4
+    for key in FIELDS:
+        assert hidden not in index.suggestions(key)
+
+
+def test_relative_dates_refresh_and_standalone(organization, reader_command):
+    run = reader_command
+    run("mail", "init")
+    run("mail", "send", "T-1", "--to", "press", "--body", "Cover")
+    index = snapshot(organization, mail=True)
+    now = datetime.now(UTC)
+    q = Query("type:request idle:>3d age:<1w")
+    assert not index.run(q, now)
+    assert len(index.run(q, now + timedelta(days=4))) == 1
+    assert len(index.find("type:request answered:no to:press")) == 1
+    with pytest.raises(QueryError, match="Standalone"):
+        index.find("waiting:them")
+    assert len(index.find(f"type:request created:{now.date()}")) == 1
+
+
+def test_saved_queries_are_explicit_scoped_and_checked(organization, reader_command):
+    run = reader_command
+    run("office", "init", "studio")
+    for name in ("compiler", "library"):
+        run("office", "join", "studio", "--as", name, at=name)
+    first, second = [SavedSearches(snapshot(organization, name, "studio").resolver) for name in ("compiler", "library")]
+    assert first.read() == first.defaults and not Path(first.path).exists()
+    original = first.defaults["morning"]
+    first.change("@morning", query="desk:yes", previous=("morning", original))
+    second.change("morning", query="waiting:us", previous=("morning", original))
+    assert SavedSearches(snapshot(organization, "compiler", "studio").resolver).read() == first.defaults | {"morning": "desk:yes"}
+    with pytest.raises(QueryError, match="exists"):
+        first.change("Morning", query="sort:created")
+    first.change("early", query="desk:yes", previous=("morning", "desk:yes"))
+    with pytest.raises(QueryError, match="changed"):
+        first.change("morning", query="desk:no", previous=("morning", "desk:yes"))
+    first.change(None, previous=("early", "desk:yes"))
+    assert "morning" not in first.read() and second.read() == second.defaults | {"morning": "waiting:us"}
+    first.restore_missing()
+    assert first.read() == first.defaults
+    run("mail", "init")
+    local = SavedSearches(snapshot(organization, mail=True).resolver)
+    assert local.read() == local.defaults and local.path != first.path
+    local.change("papers", query="type:request sort:-created")
+    assert "Check release" not in Path(local.path).read_text()
+    current = snapshot(organization, mail=True).resolver
+    current.reader._mail_identity = "0"*32
+    assert SavedSearches(current).read() == local.defaults
+    organization["library"].rename(organization["library"].with_name("offline"))
+    partial = snapshot(organization, "compiler", "studio")
+    assert "library" in partial.unavailable
+    assert not partial.find("project:library") and not partial.find("unblocks:0")
+    assert "library" not in partial.suggestions("project")
+    assert partial.find("type:card project:compiler")
+
+
+def test_revisit_measures_age_from_filing_and_uses_current_blockers(organization, reader_command):
+    run = reader_command
+    for title, priority, day in (("Later", 5, 3), ("Earlier", 3, 1), ("Urgent", 2, 2), ("Boundary", 4, 6)):
+        run("new", "T", title, "--priority", str(priority), "--date", f"2026-05-{day:02d}",
+            "--depends", "T-1", output=False)
+    run("new", "T", "Independent", "--priority", "3", "--date", "2026-05-01", output=False)
+    run("new", "T", "Closed", "--priority", "3", "--date", "2026-05-01", "--depends", "T-1", output=False)
+    run("done", "T-7", "--note", "Finished", output=False)
+
+    def matches():
+        index = snapshot(organization)
+        query = SavedSearches(index.resolver).read()["revisit"]
+        return [h.source.id for h in index.run(Query(query), datetime(2026, 5, 20, tzinfo=UTC))]
+
+    assert matches() == []
+    run("done", "T-1", "--note", "Ready", output=False)
+    assert matches() == ["T-3", "T-2"]
+
+
+def test_examples_are_usable_without_writing_and_preserve_existing_aliases(organization, reader_command):
+    from agenda import state
+
+    run = reader_command
+    run("mail", "init")
+    run("mail", "send", "T-1", "--to", "press", "--body", "Fold?")
+    local = snapshot(organization, mail=True)
+    run("office", "init", "studio")
+    for name in ("compiler", "library"):
+        run("office", "join", "studio", "--as", name, at=name)
+    run("mail", "send", "T-1", "--to", "library:main", "--body", "Proof?", "--office", "studio")
+    for index in (local, snapshot(organization, "compiler", "studio"), snapshot(organization, "library", "studio")):
+        store = SavedSearches(index.resolver)
+        for query in store.read().values():
+            index.find(query)
+        assert not Path(store.path).exists()
+        items = store.read()
+        assert bool(index.find(items["morning"])) == (index.resolver.local != "compiler")
+        assert ("reply" in items) == bool(index.resolver.office)
+        assert {"unblock", "stale", "questions", "revisit"} <= items.keys()
+        with state.locked(store.path):
+            state.write(store.path, {"queries": {"morning": "desk:check", "paper": "cotton", "revisit": "ink"}})
+        assert store.read()["morning"] == "desk:check"
+        store.change(None, previous=("checks", items["checks"]))
+        reopened = SavedSearches(index.resolver)
+        assert "checks" not in reopened.read()
+        reopened.restore_missing()
+        assert reopened.read() == items | {"morning": "desk:check", "paper": "cotton", "revisit": "ink"}
+        assert items["findings"] not in Path(store.path).read_text()
+
+
+def test_staleness_is_lazy_and_unknown_is_not_no(organization, reader_command):
+    root = organization["compiler"]
+    reader_command("edit", "T-1", "--add", "files=proof.txt", output=False)
+    proof = root / "proof.txt"
+    proof.write_text("print")
+    for args in (("add", "."), ("commit", "-m", "Add proof")):
+        subprocess.run(["git", "-c", "user.name=test", "-c", "user.email=test@example.invalid", *args],
+                       cwd=root, check=True, capture_output=True)
+    proof.unlink()
+    reader_command("new", "T", "Uncommitted", output=False)
+    index = snapshot(organization)
+    assert index.find("file:proof.txt") and not index.stale_loaded
+    assert [h.source.id for h in index.find("stale:yes")] == ["T-1"]
+    assert not index.find("stale:no")

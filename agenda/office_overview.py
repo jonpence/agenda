@@ -7,6 +7,20 @@ from .office_store import OfficeError
 
 
 def overview(store):
+    result, _ = workload(Reader(store))
+    total = result[0]
+    try:
+        total.update(office_sync.status(store))
+    except (OfficeError, state.StateError, OSError):
+        total.update(backup="unknown", pending_backup=None)
+    total.update(pending_commit=store.pending())
+    return result
+
+
+def workload(reader, *, scope=None):
+    """Return the totals and the rounds behind a selected row of the report."""
+    store = reader.store
+    rounds = []
     threads = defaultdict(set)
     counts = defaultdict(lambda: dict(requests=0, incoming=0, outgoing=0, clarifications=0))
     for request, last in office_mail.pending_rounds(store):
@@ -17,12 +31,18 @@ def overview(store):
         for key in senders | recipients | {("office", None)}:
             threads[key].add(request["thread"])
             row = counts[key]
-            row["requests"] += 1
-            row["incoming"] += key in recipients
-            row["outgoing"] += key in senders
+            fields = ["requests"]
+            if key in recipients:
+                fields.append("incoming")
+            if key in senders:
+                fields.append("outgoing")
             if last["kind"] == "say" and (key[0] == "office" or key == ("inbox", last["target"])
                                           or key == ("project", store.inboxes[last["target"]]["project"])):
-                row["clarifications"] += 1
+                fields.append("clarifications")
+            for name in fields:
+                row[name] += 1
+            if key == scope:
+                rounds.append((request, last, fields))
 
     def summary(kind, ident):
         key = kind, ident
@@ -30,13 +50,8 @@ def overview(store):
 
     total = summary("office", None)
     del total["incoming"], total["outgoing"]
-    try:
-        total.update(office_sync.status(store))
-    except (OfficeError, state.StateError, OSError):
-        total.update(backup="unknown", pending_backup=None)
-    total.update(pending_commit=store.pending(), known_human_checks=0, unavailable=0)
+    total.update(known_human_checks=0, unavailable=0)
     result = [total]
-    reader = Reader(store)
     for project in sorted(store.projects, key=reader.alias):
         row = summary("project", project)
         row.update(project=reader.alias(project))
@@ -52,4 +67,4 @@ def overview(store):
     connection = office.Connection(store, None)
     for inbox in sorted(store.inboxes, key=connection.label):
         result.append(dict(summary("inbox", inbox), inbox=connection.label(inbox)))
-    return result
+    return result, rounds

@@ -158,15 +158,22 @@ def _blob(data, oid):
 class Store:
     """One dedicated local Git repository. Only the writer holding the office lock may append."""
 
-    def __init__(self, root, create=False, *, initial_id=None):
+    def __init__(self, root, create=False, *, initial_id=None, snapshot=False):
         self.root = Path(root).absolute()
         self.id = None
         self._committed = {}
         self._writing = False
+        self._snapshot = snapshot
         self._journal = self.root / ".git" / "agenda-pending.json"
         _require(not self.root.is_symlink() and not self._journal.parent.is_symlink(), "Invalid office root")
         if not create:
             _require(self._journal.parent.is_dir(), "Office has not been initialized")
+        if snapshot:
+            # An optimistic desktop read never holds the writer's lock. A concurrent
+            # publication can fail validation, in which case the reader retries.
+            _require(not create, "Cannot create a read-only snapshot")
+            self._load()
+            return
         with self._lock():
             if create:
                 self._initialize(initial_id)
@@ -288,6 +295,7 @@ class Store:
 
     @contextmanager
     def transaction(self):
+        _require(not self._snapshot, "Cannot write a read-only snapshot")
         with self._lock():
             self._load()
             self._writing = True

@@ -284,6 +284,7 @@ is replaced (`agenda edit N-4 --no-pin`). Annotations are never deleted: they ar
 | `next [--show] [--brief]` | Start a session: the last handoff, then the cards marked next, most urgent first (the card itself when there is one; with none marked, the card `pick` would give), then the pinned annotations and those naming the cards. With more than five marked, it says so: the mark means "start here", so keep it on a few and unmark the rest (`edit ID... --no-next`; `pick` still finds them by priority). |
 | `show ID... [--brief]` | A card (or an annotation) in full, its related cards (depends, depended on, relates; both ways), the decision records it names (each with its title, path and what it left open; 3.1) and the annotations naming it; a handoff naming it is one line, its id, date and title, since it names every card of its session and would repeat under each (`show N-<n>` prints it). `--brief` includes the first paragraph, criteria and pending human check. Reviewed cards include a review summary (5.9). |
 | `list [--all \| --status S] [--kind K...] [--max-priority N] [--next] [--file GLOB...] [--relates ID] [--found ID] [--decision ID] [--grep REGEX] [--sort priority\|date\|id]` | One line per card: id (and name, 3), marks (`*` next, `~` active, `w` waiting for a human check, `b` blocked, `x` done, `-` dropped, `>` moved), priority, created, size, title. Default: the cards not closed (open, active and waiting) by priority, then oldest. |
+| `query EXPR [--office NAME] [--limit N]` | [Search records and visible correspondence](#search-fields-and-saved-queries). Use `--fields` or `--saved` for discovery. |
 | `new KIND TITLE [--name NAME] [--priority N] [--size S] [--needs routine\|design] [--description TEXT] [--accept TEXT]... [--depends ID...] [--relates ID...] [--found ID...\|none] [--decisions ID,...] [--files PATH...] [--note TEXT] [--next] [--date D] [--dry-run]` | A card with the next free id of the kind in the repository (5.6), and the card whose work found it (3). |
 | `new --from-file FILE [--dry-run]` | Many cards from a TOML file, linked by keys local to the file (5.1); `-` reads stdin. Checks the whole file first and writes nothing on any problem; prints each key with its new id. |
 | `wait-for-check ID --steps TEXT` | Record the steps and expected result, clear the next marker and release all claims (5.4). |
@@ -326,7 +327,7 @@ Bytes that are not UTF-8 are an error (exit 2), and nothing is written. From Win
 path to a pipe: the pipe encodes with `$OutputEncoding`, and where that is ASCII (5.1's own default) every
 non-ASCII character is already a `?` when it arrives.
 
-**Reading it: `--color` and `--format`** (on `pick`, `next`, `show`, `list`, `notes`, `decisions`, `stale`, `review` and mail subcommands):
+**Reading it: `--color` and `--format`** (on `pick`, `next`, `show`, `list`, `query`, `notes`, `decisions`, `stale`, `review` and mail subcommands):
 - `--color auto|always|never`. `auto`, the default, colours only when the output is a terminal and `NO_COLOR` is not
   set, so an agent's captured output and a pipe get plain text. Ids bold; priority 1 red, 2 yellow, 4 and 5 dim; the
   next mark `*` cyan, blocked `b` magenta, done and dropped cards dim, done green; sizes and labels dim. In titles and
@@ -347,6 +348,150 @@ non-ASCII character is already a `?` when it arrives.
   head, finding states and unresolved IDs. `review ID --format json` includes the
   underlying `events` and per-round `coverage` as well.
 - Machine defaults without typing them (environment variables): `AGENDA_COLOR` and `AGENDA_FORMAT` (an option given wins).
+
+### Search fields and saved queries
+
+Run `agenda query` with one quoted expression or saved name. Use `--dir` to
+choose a backlog and `--office NAME` to include connected projects. Mail
+visibility and saved names follow the launching participant. A search never
+sends mail, marks a message seen, takes a claim or saves a definition.
+
+```sh
+agenda query 'ready:yes sort:-unblocks,priority' --limit 5
+agenda query '@morning' --office studio --format json
+agenda query --format wide -- '-status:done'
+agenda query --saved --office studio
+agenda query --fields --format json
+```
+
+Put options first and use `--` before an expression beginning with a minus.
+Use `literal:` to search for a leading `@` as text. A saved name must stand
+alone. Use `--fields` anywhere to list
+field descriptions, formats, applicable result types and sorting support.
+Its JSON maps field names to metadata including allowed choices.
+`--saved` maps names without the leading `@` to their expressions in JSON.
+
+**Results.** The default table clips long titles. Use `--format wide` for
+full titles or `--format markdown` for a table to paste. With `--format json`,
+`total` counts matches before a positive `--limit` and `results` contains the
+ordered rows. Each row gives `type`, `id`, the qualified `label`,
+`title`, matching `field` and `snippet`, optional `section`, and `sort_label`
+for display. `sort_values` maps explicit sort fields to their values, for
+example `{"unblocks": 4, "priority": 2}`. Missing values are null, durations
+are seconds and timestamps use ISO 8601. A review or mail label identifies the associated card.
+`source_id` locates the matching record. For a thread, `id` is its first
+visible request and `source_id` is the matching visible letter. For an
+annotation, these are the annotation and its source card respectively.
+
+An empty search result succeeds. Invalid queries and inaccessible scopes
+exit with code 2. A partially readable scope lists missing sources under
+`unavailable` in JSON or on standard error in text modes. This includes
+standalone mail when no mailbox has been initialized. Decision heading
+searches need the optional Markdown parser (`python -m pip install "markdown-it-py>=4.4,<5"`). Missing headings are reported
+when a query needs them. Ordinary text search still covers decision bodies.
+
+| Find | Query |
+| --- | --- |
+| Checks, decisions and requests our project owes, oldest first | `desk:yes OR (type:request waiting:us) sort:created` |
+| Unanswered questions about proofs sent to an inbox | `type:request to:press:main answered:no proof sort:created` |
+| Letters from layout mentioning a phrase | `type:message from:layout:main "the fold" sort:-created` |
+| Work ready to pick, ordered by how much it would free | `ready:yes unblocks:>0 sort:-unblocks,priority` |
+| High or critical findings that still need attention | `unresolved:yes (severity:high OR severity:critical)` |
+| Cards without a size in the first two priority levels | `priority:1..2 -has:size sort:priority,-activity` |
+| Open questions about paper in decision records | `unsettled:paper` |
+| Requests awaiting our answer with no activity for a week | `type:request waiting:us idle:>=1w` |
+
+**Terms.** Plain words and spaces search for one phrase. Whole IDs
+and portable links still work. A field or the prefix `query:` switches
+to structured search. Use `literal:` to search for text such as
+`type:card`. Adjacent terms must all match. Use `OR` between alternatives,
+parentheses to group them, quotes around phrases and a leading minus
+to exclude a term. For example, `query: "red ink" -draft` excludes drafts.
+An error stops the search until you correct it.
+
+**Values.** Text fields match part of the text. Other fields match a
+whole value, ignoring case. A revision accepts a commit prefix. Use
+`yes` or `no` for flags. For dates, counts and durations use `<`, `<=`,
+`>`, `>=`, equality or an inclusive range such as
+`created:2026-05-01..2026-05-31`. Dates use UTC. Durations take a whole
+number of seconds, minutes, hours, days or weeks (`30s`, `15m`, `6h`, `3d`,
+`2w`). Ages are calculated when you run or refresh the search.
+
+**Fields by result type.** Use `type:card`, `type:decision`, `type:annotation`,
+`type:review`, `type:request`, `type:message` or `type:thread`. Ask for
+annotations and requests explicitly to see those separate rows. A plain
+phrase still finds annotations on their cards. In structured queries a
+card's body and an annotation's body are searched separately.
+
+| Applies to | Fields |
+| --- | --- |
+| All, where recorded | `type`, `project`, `id`, `title`, `body`, `created`, `activity`, `age`, `idle`, `mentions`, `backlinks` |
+| Card details | `name`, `kind`, `status`, `priority`, `size`, `needs`, `started`, `done`, `claimant`, `file`, `verdict`, `description`, `criteria`, `notes`, `check` |
+| Card links and workload | `depends`, `blocker`, `relates`, `found`, `decision`, `mail`, `review`, `desk`, `next`, `ready`, `claimed`, `blocked`, `unblocks`, `stale` |
+| Decision record | `heading`, `unsettled`, `cited-by` |
+| Annotation | `card`, `author`, `pinned`, `handoff` |
+| Review event | `card`, `author`, `event`, `round`, `finding`, `severity`, `file`, `line`, `revision`, `result`, `unresolved`, `disposition`, `scope`, `checks`, `omitted`, `expected` |
+| Request, message or thread | `card`, `author`, `from`, `to`, `inbox`, `direction`, `subject`, `origin`, `associated`, `answered`, `waiting`, `response-time` |
+| Message or thread | `role` |
+| Thread or request | `messages` |
+| Thread | `rounds` |
+
+**Whose turn?** `waiting:us` and `waiting:them` refer to the project
+owing the final answer, even after a follow-up. Like `direction`, they
+use the launching project in an office. For standalone mail use
+`answered:no` and an address. `inbox` matches either end. `project`
+on mail is the originating project. `subject` is the request's first line.
+The request searches the whole opening letter. A message searches one
+letter in its own round. A thread applies those same conditions to one
+letter before grouping matches and identifies the matching letter. This keeps
+an answered question about proofs out of a search for unanswered proofs
+even if a later question about paper is still open.
+
+**Workload.** `desk:check` and `desk:decision` select cards awaiting a human check and open cards of a human-only kind, respectively.
+`desk:yes` includes a card in both groups once. `ready:yes` follows
+the default pick rules. `unblocks` counts unfinished cards whose only
+current blocker is this card. `stale` runs the Git comparison for open
+cards on demand. Run the query again after editing a working file.
+`unresolved:yes` includes fixes awaiting recheck and conflicting outcomes.
+Card activity uses the latest recorded creation, start, completion, live
+claim, annotation or review time. Mail activity uses the latest visible
+letter in the selected unit. A decision without a recorded date has no age.
+
+**Missing values and order.** A negative text match includes empty text.
+For example, `-notes:merged` finds cards with no notes as well as cards
+whose notes omit the word. Use `has:notes -notes:merged` to require notes.
+A decision record has no applicable card notes field, so neither query
+matches it. Structured comparisons such as `-size:M` require a recorded
+value. Use `-has:size` to find unsized cards. Unavailable data, including
+an unmeasurable Git comparison, cannot establish absence. Relevance is the default.
+Use one comma-separated `sort:` list, with a minus on each descending
+key. Non-text fields and `relevance` can be sorted. The first value of a
+list supplies its sort key. Missing values come last in either direction.
+Record identity breaks ties. The table shows the sort values on each row.
+
+**Built-in searches.** List the available names and expressions with
+`agenda query --saved`. Run one with `agenda query '@morning'`.
+
+| Alias | What it shows |
+| --- | --- |
+| `@morning` | Human checks and decisions plus requests awaiting our answer, oldest first. Standalone includes all unanswered requests. |
+| `@checks`, `@decisions` | Cards ready to try or decisions for a person, by priority |
+| `@unblock` | Work ready to pick, ranked by how many other cards it would free |
+| `@revisit` | Open priority 3–5 cards filed over two weeks ago with dependencies and no current blockers, oldest first. A card unblocked today can qualify. |
+| `@blocked`, `@unsized` | Blocked work or open cards without a size, at priority 1 or 2 |
+| `@findings`, `@rechecks` | Unresolved high or critical findings, or fixes awaiting a recheck at any severity |
+| `@questions` | Decision records with open questions |
+| `@stale` | Stale cards outside active work |
+| `@unanswered` | All visible requests awaiting a final answer |
+| `@reply`, `@followup` | In an office, requests we owe or requests they owe with over three days of silence |
+
+Examples work without writing files. Existing local names take precedence.
+
+**Scope and privacy.** Local searches belong to the office and launching
+participant, or the standalone backlog and mailbox. Anyone who can read
+the local `searches` files can read the query text. Hidden rounds are
+excluded before matching, counting and sorting. Search results can contain
+private correspondence. Check the output before sharing it.
 
 ### 5.1 Many cards at once: new --from-file
 
@@ -697,7 +842,11 @@ inbox, run `agenda mail inbox` without a name. Names are case sensitive and ther
 | `mail reply REQUEST_ID (--body TEXT \| --body-file PATH) [--who NAME]` | One answer carrying the exact request's card, thread and revisions. A reply cannot itself be answered. |
 | `mail wait REQUEST_ID [--timeout SECONDS]` | The answer to just this request. Returns immediately if already answered. |
 | `mail threads CARD` | All rounds grouped by thread, with request IDs, first lines, revisions, and answer IDs where present. If interrupted while sending, check here before retrying. |
-| `mail thread MESSAGE_ID` | Full correspondence for the thread containing this request or answer. Each answer follows its question. |
+| `mail thread ID_OR_LINK` | Visible correspondence for a message ID or copied message link. Each answer follows its question. |
+
+A link identifies one message in one mailbox. Select the same mailbox
+when using a link with `mail thread` or `query`. For office mail, supply
+`--office NAME`. Only rounds visible to the current participant are returned.
 
 Both waits check immediately, then about once a second until a match. With no time limit they can run for hours.
 Supply whole seconds for a deadline or zero for a single check. A wait prints once and exits. A client can start

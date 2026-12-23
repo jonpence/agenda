@@ -62,10 +62,17 @@ def _cards(reader, project, backlog):
 
 
 def recommend(store, *, project=None, show_all=False):
-    reader = Reader(store)
+    result, _ = turns(Reader(store), project=project, show_all=show_all)
+    return result
+
+
+def turns(reader, *, project=None, show_all=False):
+    """Return recommendations and the projects omitted because their work could not be verified."""
+    store = reader.store
     if project is not None:
         reader.project(project)  # Reject an unknown filter before reading any checkout.
     available, issues = set(), set()
+    unverified = set()
     needed_by = defaultdict(set)
     ready, blocked = [], {}
     for ident in sorted(store.projects, key=reader.alias):
@@ -81,6 +88,7 @@ def recommend(store, *, project=None, show_all=False):
             ready.extend(choices)
             blocked.update(waiting)
         except (OfficeError, cli.TodoError, state.StateError, OSError, TypeError, ValueError, AttributeError):
+            unverified.add(alias)
             issues.add(f"{alias} cards or claims could not be verified")
 
     # A project filter limits who can take a turn, not whose work benefits from it.
@@ -106,8 +114,9 @@ def recommend(store, *, project=None, show_all=False):
         for edge in edges:
             if edge["state"] == "unknown" or edge["reason"] == "dependency cycle":
                 issues.add(f"{label} requires {edge['target']} ({edge['reason']})")
-    return dict(actions=[row for _, row in (queue if show_all else queue[:1])], total=len(queue),
-                blocked=waiting if show_all or not queue else [], issues=sorted(issues))
+    result = dict(actions=[row for _, row in (queue if show_all else queue[:1])], total=len(queue),
+                  blocked=waiting if show_all or not queue else [], issues=sorted(issues))
+    return result, unverified
 
 
 def render(result, markdown=False):
