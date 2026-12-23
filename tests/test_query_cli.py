@@ -19,6 +19,9 @@ def test_discovery_without_a_backlog_or_gui(capsys):
     assert fields["priority"]["types"] == ["card"]
     assert fields["priority"]["sortable"] and not fields["title"]["sortable"]
     assert fields["ready"]["choices"] == ["yes", "no"]
+    assert fields["path"]["types"] == ["card", "review"]
+    assert fields["file"]["format"] == "value"
+    assert "glob" in fields["file"]["description"]
     assert cli.main(["query", "--fields", "--format", "wide"]) == 0
     assert "Available to pick" in capsys.readouterr().out
 

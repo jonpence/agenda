@@ -2,6 +2,7 @@
 from dataclasses import dataclass, field as default_field
 from datetime import UTC, date, datetime
 from difflib import get_close_matches
+from fnmatch import translate
 import re
 
 from . import mail
@@ -68,7 +69,8 @@ field("needs", CARD, "Work needed", choices=("design", "routine"))
 field("started", CARD, "Date started", "date")
 field("done", CARD, "Completion date", "date")
 field("claimant", CARD, "Live claimant")
-field("file", CARD + REVIEW, "Repository-relative file")
+field("file", CARD + REVIEW, "Exact file or glob (*.toml)")
+field("path", CARD + REVIEW, "At or below a path (src/)")
 field("depends", CARD, "Prerequisite card")
 field("blocker", CARD, "Current blocker")
 field("relates", CARD, "Related card")
@@ -176,6 +178,45 @@ class Term:
     pattern: object
 
 
+def _glob(parts, names):
+    """Match whole components. Only the most recent ** needs to grow on a mismatch."""
+    i = j = 0
+    star = None
+    while j < len(names):
+        if i < len(parts) and parts[i] is None:
+            star, retry = i, j
+            i += 1
+        elif i < len(parts) and parts[i](names[j]):
+            i += 1
+            j += 1
+        elif star is not None:
+            retry += 1
+            i, j = star + 1, retry
+        else:
+            return False
+    return all(part is None for part in parts[i:])
+
+
+def file_test(key, value):
+    """Match one declaration at a time, independent of the host filesystem."""
+    path = value.replace("\\", "/")
+    if key == "path":
+        root = path.rstrip("/")
+        if not root or "*" in root or "?" in root:
+            raise QueryError("Use a literal path like path:src/ or a glob like file:src/**/*.py.")
+        return lambda v: (p := v.casefold().replace("\\", "/")) == root or p.startswith(root + "/")
+    if "*" not in path and "?" not in path:
+        return lambda v: v.casefold().replace("\\", "/") == path
+    if path.startswith("="):
+        return lambda v: v.casefold().replace("\\", "/") == path[1:]
+    # Keep brackets in filenames literal, including when a different component has a wildcard.
+    parts = [None if part == "**" else re.compile(translate(part.replace("[", "[[]"))).match
+             for part in path.split("/")]
+    if len(parts) == 1:
+        parts.insert(0, None)
+    return lambda v: _glob(parts, v.casefold().replace("\\", "/").split("/"))
+
+
 def term(token):
     neg = token.startswith("-")
     raw = token[1:] if neg else token
@@ -205,11 +246,8 @@ def term(token):
     elif fmt == "revision":
         def test(v):
             return v.casefold().startswith(folded)
-    elif key == "file":
-        path = folded.replace("\\", "/")
-
-        def test(v):
-            return v.casefold().replace("\\", "/") == path
+    elif key in ("file", "path"):
+        test = file_test(key, folded)
     else:
         def test(v):
             return str(v).casefold() == folded
@@ -386,7 +424,7 @@ class Row:
         if key in ("age", "idle"):
             value = self.values.get("created" if key == "age" else "activity")
             return [(now - value).total_seconds()] if value else []
-        raw = self.values.get(key)
+        raw = self.values.get("file" if key == "path" else key)
         items = raw if isinstance(raw, (tuple, list, set)) else [raw]
         return [v for v in items if v is not None and v != ""]
 

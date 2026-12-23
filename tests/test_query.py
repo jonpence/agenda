@@ -134,11 +134,69 @@ def test_file_separators_are_local_to_exact_path_matching(organization, reader_c
         assert {h.source.id for h in index.find(query)} == {"T-2", "spacing"}
     assert [h.source.id for h in index.find("type:card -" + needle)] == ["T-3"]
     assert not index.find('file:"new page/proof.py"')
+    for text in (r'path:"src\new page/"', 'file:*.py', 'file:"src/new page/?????.py"'):
+        assert {h.source.id for h in index.find(text + " -file:*.old")} == {"T-2", "spacing"}
+    assert index.suggestions("path") == ["src/", "src/new page/"]
     assert Query("literal: " + needle).literal == needle
     assert not Query(r"title:src\layout").terms[0].test("src/layout")
     assert Query("file:src/layout").terms[0].test(r"src\layout")
     SavedSearches(index.resolver).change("proof", query=needle)
     assert {h["id"] for h in run("query", "@proof")["results"]} == {"T-2", "spacing"}
+
+
+def test_path_and_file_patterns_match_declared_paths_only(organization, reader_command):
+    run = reader_command
+    for files in (["src/layout/ink.toml"], [r"src\layout\paper/ink.TOML"],
+                  ["src/layouts/ink.toml"], ["src/layout/page.py", "docs/ink.toml"], ["ink.toml"]):
+        run("new", "T", "Print", "--files", *files, output=False)
+    index = snapshot(organization)
+
+    def ids(text):
+        return {h.source.id for h in index.find(text)}
+
+    assert ids("path:src/layout/") == ids(r"path:SRC\layout") == {"T-2", "T-3", "T-5"}
+    assert ids("file:src/layout/*.toml") == {"T-2"}
+    assert ids("file:ink.toml") == {"T-6"}
+    assert ids('file:"*.toml"') == ids("has:path") == {"T-2", "T-3", "T-4", "T-5", "T-6"}
+    assert ids("-has:path") == {"T-1"}
+    assert ids("-path:src/layout") == {"T-4", "T-6"}
+    assert ids("-file:*.py") == {"T-2", "T-3", "T-4", "T-6"}
+    assert ids("path:src/layout file:*.toml") == {"T-2", "T-3", "T-5"}
+    glob = r"file:src\layout/**/i?k.toml"
+    assert ids(glob) == {"T-2", "T-3"}
+    SavedSearches(index.resolver).change("inks", query=glob)
+    assert {r["id"] for r in run("query", "@inks")["results"]} == ids(glob)
+
+
+def test_path_scope_keeps_identical_declarations_in_different_projects_distinct(organization, reader_command):
+    run = reader_command
+    run("office", "init", "studio")
+    for project in ("compiler", "editor"):
+        run("office", "join", "studio", "--as", project, at=project)
+        run("new", "T", "Print", "--files", "src/ink.py", at=project, output=False)
+    for term in ("path:src/", "file:src/**/*.py"):
+        def labels(text):
+            return {r["label"] for r in run("query", text, "--office", "studio")["results"]}
+        assert labels(term) == {"compiler:T-2", "editor:T-2"}
+        assert labels("project:editor " + term) == {"editor:T-2"}
+
+
+def test_file_pattern_boundaries_and_literal_metacharacters():
+    def matches(text, name):
+        return Query(text).terms[0].test(name)
+
+    assert matches("path:src/layout/", "src/layout")
+    assert not matches("path:src/layout/", "src/layouts")
+    assert matches("file:**/src/**/test?.py", "a/src/src/b/test2.py")
+    assert not matches("file:**/src/**/test?.py", "a/src/test12.py")
+    assert matches("file:src/[id]/*.py", "src/[id]/test.py")
+    assert not matches("file:src/[id]/*.py", "src/i/test.py")
+    assert matches("file:=src/*.py", "src/*.py")
+    assert not matches("file:=src/*.py", "src/test.py")
+    assert not matches("title:*.py", "test.py")
+    for bad in ("path:/", "path:src/*"):
+        with pytest.raises(QueryError, match="literal path"):
+            Query(bad)
 
 
 def test_review_fix_is_unresolved_until_verified(organization, reader_command):

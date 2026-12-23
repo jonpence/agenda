@@ -195,6 +195,8 @@ The base installation includes the query engine and a set of built-in searches.
 
 ```sh
 agenda query 'ready:yes needs:routine sort:-unblocks,priority' --limit 5
+agenda query 'type:card path:src/layout/ -status:done'
+agenda query 'file:src/**/*.toml'
 agenda query '@revisit'
 agenda query --fields
 agenda query --saved --office studio

@@ -419,14 +419,36 @@ a field, or `literal: press:T-7` to find mentions outside that scope.
 In a larger expression use `id:press:T-7 status:open`.
 
 **Values.** Text fields match part of the text. Other fields match a
-whole value, ignoring case. In exact `file:` filters on cards and reviews,
-both slash directions work, including in quoted paths with spaces.
+whole value, ignoring case. File filters also support patterns and path prefixes.
 A revision accepts a commit prefix. Use
 `yes` or `no` for flags. For dates, counts and durations use `<`, `<=`,
 `>`, `>=`, equality or an inclusive range such as
 `created:2026-05-01..2026-05-31`. Dates use UTC. Durations take a whole
 number of seconds, minutes, hours, days or weeks (`30s`, `15m`, `6h`, `3d`,
 `2w`). Ages are calculated when you run or refresh the search.
+
+**Files and directories.** Search repository-relative paths recorded on cards
+and review events, even when the files no longer exist. The match ignores
+case and accepts either slash direction. Quote spaces as in `path:"src/new page/"`.
+Use a forward slash or a doubled backslash before a closing quote.
+
+| Filter | What matches |
+| --- | --- |
+| `file:ink.toml` | Exactly that path at the root. |
+| `path:src/layout/` | A declaration of `src/layout` itself or anything below it, excluding `src/layouts`. The last slash is optional. |
+| `file:"*.toml"` | A filename ending in `.toml` at any depth. |
+| `file:src/ink?.toml` | A file directly under `src` with one character between `ink` and `.toml`. |
+| `file:src/**/*.toml` | A TOML file directly under `src` or in any subdirectory. |
+
+In a glob, `*` and `?` stay within one component. A whole `**` component
+matches zero or more components. A slash anchors the pattern at the root.
+Brackets are literal. To match a recorded wildcard literally use `file:=src/*.py`.
+Separate terms can match different files on one card. Use one glob when
+the directory and filename must match the same declaration. Add `project:press`
+to restrict an office search. Negative filters like `-path:src/` require
+at least one declared path and exclude the record if any path matches.
+Use `-has:file` for missing declarations. Sorting by `path` uses the first
+declared path, just like `file`.
 
 **Fields by result type.** Use `type:card`, `type:decision`, `type:annotation`,
 `type:review`, `type:request`, `type:message` or `type:thread`. Ask for
@@ -437,11 +459,11 @@ card's body and an annotation's body are searched separately.
 | Applies to | Fields |
 | --- | --- |
 | All, where recorded | `type`, `project`, `id`, `title`, `body`, `created`, `activity`, `age`, `idle`, `mentions`, `backlinks` |
-| Card details | `name`, `kind`, `status`, `priority`, `size`, `needs`, `started`, `done`, `claimant`, `file`, `verdict`, `description`, `criteria`, `notes`, `check` |
+| Card details | `name`, `kind`, `status`, `priority`, `size`, `needs`, `started`, `done`, `claimant`, `file`, `path`, `verdict`, `description`, `criteria`, `notes`, `check` |
 | Card links and workload | `depends`, `blocker`, `relates`, `found`, `decision`, `mail`, `review`, `desk`, `next`, `ready`, `claimed`, `blocked`, `unblocks`, `stale` |
 | Decision record | `heading`, `unsettled`, `cited-by` |
 | Annotation | `card`, `author`, `pinned`, `handoff` |
-| Review event | `card`, `author`, `event`, `round`, `finding`, `severity`, `file`, `line`, `revision`, `result`, `unresolved`, `disposition`, `scope`, `checks`, `omitted`, `expected` |
+| Review event | `card`, `author`, `event`, `round`, `finding`, `severity`, `file`, `path`, `line`, `revision`, `result`, `unresolved`, `disposition`, `scope`, `checks`, `omitted`, `expected` |
 | Request, message or thread | `card`, `author`, `from`, `to`, `inbox`, `direction`, `subject`, `origin`, `associated`, `answered`, `waiting`, `response-time` |
 | Message or thread | `role` |
 | Thread or request | `messages` |

@@ -338,6 +338,10 @@ class SearchIndex:
         for row in self.rows:
             if row.kind in field.types and key not in row.unknown:
                 for v in row.values_for(key, None):
+                    if key == "path":
+                        path = v.replace("\\", "/")
+                        values.update(path[:i+1] for i, c in enumerate(path) if c == "/")
+                        continue
                     values.add(str(v.date() if field.format == "date" else v))
         return sorted(values, key=str.casefold)
 
