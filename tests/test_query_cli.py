@@ -156,3 +156,78 @@ def test_negative_first_term_and_real_options(organization, capsys, monkeypatch)
         capsys.readouterr()
     assert cli.main(["query", "--", "-hello"]) == 0
     assert "0 matches" in capsys.readouterr().out
+
+
+def test_coverage_counts_cards_before_filtering_even_for_empty_saved_results(organization, reader_command):
+    run = reader_command
+    root = organization["compiler"] / "todo"
+    run("mail", "init")
+    reader = Reader(root)
+    reader.threads()
+    saved = SavedSearches(Resolver(reader))
+    saved.change("parallel", query="ready:yes conflicts:0 unscoped:0")
+    first = run("query", "@parallel")
+    assert not first["results"]
+    assert first["coverage"] == [dict(project="compiler", available=True, ongoing=0, active=0, claimed=0,
+                                      active_unclaimed=0, scoped=0, unscoped=0)]
+    for path in ("paper", "ink", "loose", "other"):
+        run("new", "T", "Print " + path, "--files", path, output=False)
+    # One active card with no claims, one active with two, one claimed in a different checkout.
+    run("edit", "T-1", "--status", "active", output=False)
+    run("brief", "T-1", "--finish", output=False)
+    run("brief", "T-2", "--as", "title", "--writes", "paper", output=False)
+    run("brief", "T-2", "--as", "binding", "--writes", "paper", output=False)
+    cli.claim(cli.Backlog(root), "T-3", writes=["ink"])
+    expected = dict(project="compiler", available=True, ongoing=3, active=2, claimed=2,
+                    active_unclaimed=1, scoped=2, unscoped=1)
+    blocked = run("query", "@parallel")
+    assert not blocked["results"] and blocked["coverage"] == [expected]
+    full = run("query", "ready:yes sort:conflicts,id")
+    limited = run("query", "ready:yes sort:conflicts,id", "--limit", "1")
+    assert limited["coverage"] == full["coverage"] == [expected]
+    assert limited["total"] == 2 and limited["results"] == full["results"][:1]
+    assert run("query", "-has:overlaps")["coverage"] == [expected]
+    assert run("query", "shares-files:T-2")["coverage"] == [expected]
+    assert "coverage" not in run("query", "literal: conflicts:0")
+
+
+def test_coverage_keeps_tables_clean_and_distinguishes_unclaimed_work(organization, capsys, monkeypatch):
+    monkeypatch.chdir(organization["compiler"])
+    assert cli.main(["query", "conflicts:0"]) == 0
+    out, err = capsys.readouterr()
+    assert out.strip() == "0 matches" and "No ongoing cards" in err and "No live claims" in err
+    assert "Work outside Agenda" in err
+    assert cli.main(["edit", "T-1", "--status", "active"]) == 0
+    assert cli.main(["brief", "T-1", "--finish"]) == 0
+    capsys.readouterr()
+    for fmt in ("wide", "markdown"):
+        assert cli.main(["query", "sort:-unscoped", "--format", fmt]) == 0
+        out, err = capsys.readouterr()
+        assert "T-1" in out and "Coverage" not in out
+        assert "1 incomplete" in err and "No live claims" in err and "1 active without claims" in err
+    assert cli.main(["query", "has:shares-path", "--format", "json"]) == 0
+    out, err = capsys.readouterr()
+    assert not err and json.loads(out)["coverage"][0]["active_unclaimed"] == 1
+
+
+def test_coverage_includes_unavailable_and_filtered_projects_without_exposing_paths(organization, reader_command):
+    from pathlib import Path
+
+    run = reader_command
+    run("office", "init", "studio")
+    for name in ("library", "compiler", "editor"):
+        run("office", "join", "studio", "--as", name, at=name)
+    run("brief", "T-1", "--writes", "page", "--branch", "missing", "--base", "main", output=False)
+    organization["editor"].rename(organization["editor"].with_name("offline"))
+    claims = Path(cli._record(cli.Backlog(organization["library"] / "todo"), "claims")[0])
+    claims.parent.mkdir(parents=True, exist_ok=True)
+    claims.write_text("Invalid claim")
+    data = run("query", "project:compiler conflicts:0", "--office", "studio")
+    assert not data["results"]
+    here, offline, broken = data["coverage"]
+    assert here["project"] == "compiler" and here["available"] and here["unscoped"] == 1
+    assert offline["project"] == "editor" and broken["project"] == "library"
+    for row in (offline, broken):
+        assert not row["available"] and row["ongoing"] is None and row["claimed"] is None
+    assert str(organization["compiler"].parent) not in repr(data)
+    assert "Invalid claim" not in repr(data)

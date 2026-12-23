@@ -127,6 +127,11 @@ ACTIONS = {"dependency": "Depends on", "related": "Related to", "found": "Found 
 FILE_COUNTS = {"overlaps", "conflicts", "unscoped"}
 
 
+def compares_files(query):
+    return (any(t.key in FILE_COUNTS or (t.key and FIELDS[t.key].format == "reference") for t in query.terms)
+            or any(s.lstrip("-") in FILE_COUNTS for s in query.sort))
+
+
 class SearchIndex:
     """Build once on demand. Never index raw office records or private thread roots."""
 
@@ -349,12 +354,17 @@ class SearchIndex:
                     row.unknown += tuple(FILE_COUNTS)
         return index
 
+    @cached_property
+    def coverage(self):
+        projects = ((alias or self.local, key) for alias, key in self.resolver.projects.items())
+        return tuple(self.overlaps.coverage(sorted(projects, key=lambda item: item[0].casefold()),
+                                            self.unavailable_projects))
+
     def comparisons(self, query):
-        refs = [t for t in query.terms if t.key and FIELDS[t.key].format == "reference"]
-        keys = {t.key for t in query.terms} | {s.lstrip("-") for s in query.sort}
-        if not refs and not FILE_COUNTS.intersection(keys):
+        if not compares_files(query):
             return {}
         index = self.overlaps
+        refs = [t for t in query.terms if t.key and FIELDS[t.key].format == "reference"]
         if not refs:
             return {}
         local = self.resolver.projects[self.resolver.local]

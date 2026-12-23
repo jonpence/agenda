@@ -4,11 +4,12 @@ import sys
 
 from . import cli, mail
 from .conversations import Conversations
+from .overlap import COVERAGE_NOTE
 from .query import FIELDS, Query, QueryError
 from .reader import Reader, SourceUnavailable
 from .references import Resolver, SECTION_PREFIX
 from .saved_searches import SavedSearches, alias
-from .search import SearchIndex
+from .search import SearchIndex, compares_files
 
 
 def _line(value):
@@ -65,9 +66,18 @@ def _results(index, query, limit):
     if any(t.key == "heading" for t in query.terms) and any("heading" in row.unknown for row in index.rows):
         missing.add("decision headings")
     results = [_result(hit) for hit in hits[:limit]]
+    coverage = index.coverage if compares_files(query) else ()
     if cli.FMT == "json":
-        cli.print_json(dict(total=len(hits), results=results, unavailable=sorted(missing)))
+        data = dict(total=len(hits), results=results, unavailable=sorted(missing))
+        if coverage:
+            data["coverage"] = [asdict(row) for row in coverage]
+        cli.print_json(data)
         return
+    # Diagnostics stay off stdout so existing tables and pipelines keep their shape.
+    for row in coverage:
+        print(f"Coverage  {_line(row.project)}  {row.summary(' / ')}", file=sys.stderr)
+    if coverage:
+        print(COVERAGE_NOTE, file=sys.stderr)
     if missing:
         print("Unavailable: " + _line(", ".join(sorted(missing))), file=sys.stderr)
     if results:

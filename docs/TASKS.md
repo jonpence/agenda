@@ -483,6 +483,31 @@ and waiting cards. `conflicts` counts the active or live-claimed subset.
 lists, even if no collision is visible. Use `sort:-conflicts,-overlaps`
 to display both counts and bring the busiest cards to the top.
 
+**Conflict coverage.** Queries using `conflicts`, `overlaps`,
+`unscoped`, `shares-files` or `shares-path` also report ongoing work across
+the whole search scope. This includes sorts and checks such as `-has:conflicts`.
+Coverage uses the same snapshot as the results, before any filter or limit.
+It appears even with no matches. Table and Markdown modes write the summary
+to standard error, leaving standard output unchanged.
+
+In JSON these queries add a `coverage` array, one entry per project in name
+order. Read `available` first. An unreadable backlog or claim store gives
+`false` and `null` counts. Missing mail alone does not hide file coverage.
+
+| Field | Meaning |
+|---|---|
+| `project` | Display name or office alias |
+| `ongoing` | Distinct active or live-claimed cards, including the result itself if applicable |
+| `active` | Cards marked active in this checkout |
+| `claimed` | Cards with at least one live claim, including claims from linked worktrees |
+| `active_unclaimed` | Active cards without a live claim, for example after a claim expires |
+| `scoped` | Ongoing cards with complete, usable paths |
+| `unscoped` | Remaining ongoing cards, including incomplete branch observations |
+
+For example, a card with two claims still counts once. An active card with
+an expired claim still contributes its declared paths. An empty set of live
+claims does not mean the project is idle. Work outside Agenda can go undetected.
+
 An empty list, a path outside the repository, a root-only entry or a
 wildcard (`*`, `?`) makes a list incomplete. Known paths still flag
 collisions for other cards. The incomplete card itself cannot match a

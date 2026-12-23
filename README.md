@@ -212,6 +212,12 @@ Use `overlaps:0` to avoid shared files with any other unfinished card.
 By default they see declared paths. [Branch tracking](docs/TASKS.md#tracking-a-branch)
 adds changes Git sees in a worker's checkout, including untracked files.
 
+File comparison queries also report **coverage** for every project, even
+when no cards match. For example, if only two of three ongoing cards have
+complete paths, the third could still collide with your next assignment.
+Work outside Agenda can go undetected. The summary goes to standard error
+or the `coverage` array in JSON.
+
 Scripts get an ordered `results` array, a `total` before limiting and an
 `unavailable` list. Check that list before treating an empty result as definitive.
 See [query output, scope and fields](docs/TASKS.md#search-fields-and-saved-queries).
