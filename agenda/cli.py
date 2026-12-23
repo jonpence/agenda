@@ -26,7 +26,7 @@ from collections import defaultdict
 from contextlib import contextmanager, nullcontext
 from functools import cached_property
 
-from . import publication, reviews, state
+from . import branch_claims, overlap, publication, reviews, state
 from .office_store import OfficeError
 
 FENCE = "+++"
@@ -1211,6 +1211,11 @@ def show_card(B, c, brief=False, skip_notes=(), git=None):
         if e["card"] == c.id:
             out.append(_label(f"claimed: {claim_desc(B, e)}"
                               + (f"; writes: {', '.join(e['writes'])}" if e.get("writes") else "")))
+            if obs := observed_claim(B, e).get("observed"):
+                out.append(_label("  branch: " + branch_claims.summary(obs)))
+                for group in branch_claims.GROUPS:
+                    if obs[group]:
+                        out.append(_label(f"  {group}: {', '.join(obs[group])}"))
     out.append(_label(f"file: {c.path}"))
     stale = stale_line(git, c) if c.open else None
     if stale:
@@ -1297,8 +1302,7 @@ def record_lines(B, pairs, counts=None, still=False):
 def card_json(B, c, records=False):
     """A card as JSON: its front-matter fields (as in the card file, defaults filled), body, path, blockers and
     the live claims on it (this machine's); with records, the decision records it names (record_json)."""
-    claims = [{k: e.get(k, "") for k in ("name", "where", "who", "time", "writes")}
-              for e in live_claims(B) if e["card"] == c.id]
+    claims = [observed_claim(B, e) for e in live_claims(B) if e["card"] == c.id]
     out = {**{k: getattr(c, k) for k in CARD_FIELDS}, "blocked_by": B.blocked(c), "claims": claims,
            "criteria": [{"n": n, "text": it.text, "verdict": it.verdict, "reason": it.reason}
                         for n, it in enumerate(criteria(c.section(CRITERIA))[1], 1)],
@@ -2977,6 +2981,9 @@ def _claims_at(path, shared=False):
             if shared:
                 raise TodoError(f"invalid claim in {path}")
         elif _age(e) <= limit:
+            if ("branch" in e or "base" in e) and not all(
+                    isinstance(e.get(k), str) and e[k].isprintable() for k in ("branch", "base")):
+                raise TodoError("invalid branch claim")
             live.append(e)
     return live
 
@@ -3070,6 +3077,18 @@ def live_claims(B):
     return B._claims
 
 
+def observed_claim(B, entry):
+    """One read per branch pair in a backlog snapshot, never written into the claim store."""
+    data = {k: entry.get(k, "") for k in ("name", "where", "who", "time", "writes")}
+    if "branch" in entry or "base" in entry:
+        pair = entry.get("branch"), entry.get("base")
+        cache = B.__dict__.setdefault("_observations", {})
+        if pair not in cache:
+            cache[pair] = branch_claims.observe(git_of(B)[0], backlog_owner(B.root)[1], *pair)
+        data["observed"] = cache[pair]
+    return data
+
+
 def taken(B, c):
     """Whether someone is working on the card: its file says active, or a live claim on this machine does."""
     return c.workable and (c.status == "active" or any(e["card"] == c.id for e in live_claims(B)))
@@ -3103,7 +3122,7 @@ def mark_active(B, c):
     return True
 
 
-def claim(B, card, name="", writes=None, who="", entries=None):
+def claim(B, card, name="", writes=None, who="", entries=None, *, tracking=None, report=None):
     """Record a claim on `card` (replacing the card's claim of the same name; writes None keeps that one's write set)
     and give its overlaps with the repository's other live claims, the card's other work packages included:
     [(their claim, their path, ours)]. `entries`: the list of a _Claims block already open."""
@@ -3119,19 +3138,46 @@ def claim(B, card, name="", writes=None, who="", entries=None):
         if old:
             es.remove(old)
         ws = list(writes) if writes is not None else list((old or {}).get("writes", []))
-        clashes = [(e, theirs, ours) for e in es if e.get("repo") == repo and _live_here(B, e)
-                   for theirs in e.get("writes", []) for ours in ws if paths_overlap(theirs, ours)]
-        es.append({"repo": repo, "card": card, "name": name, "where": where, "who": who or (old or {}).get("who", ""),
-                   "writes": ws, "time": datetime.datetime.now().isoformat(timespec="seconds")})
-        return clashes
+        binding = tracking if tracking is not None else {k: old[k] for k in ("branch", "base") if old and k in old}
+        current = {"repo": repo, "card": card, "name": name, "where": where, "who": who or (old or {}).get("who", ""),
+                   "writes": ws, "time": datetime.datetime.now().isoformat(timespec="seconds"), **binding}
+        es.append(current)
+        return current
+
     if entries is not None:
-        out = run(entries)
+        current = run(entries)
     else:
-        with _Claims(B) as es:
-            out = run(es)
+        with _Claims(B) as entries:
+            current = run(entries)
     B._claims = None
     B.__dict__.pop("risks", None)
-    return out
+    B.__dict__.pop("_observations", None)
+    # Only a recorded brief needs collision warnings. Never run Git while holding the claims lock.
+    if writes is None:
+        return []
+
+    def paths(entry):
+        data = observed_claim(B, entry)
+        obs = data.get("observed")
+        if report and obs and (entry is current or obs["issues"]):
+            report(entry, obs)
+        declared = dict.fromkeys(data["writes"])
+        extra = dict.fromkeys(path for path in branch_claims.paths(data) if path and path not in declared)
+        return declared, extra
+
+    ours, observed = paths(current)
+    clashes = []
+    for other in entries:
+        if other is current or other.get("repo") != repo or not _live_here(B, other):
+            continue
+        theirs, changed = paths(other)
+        clashes.extend((other, path, own) for path in theirs for own in ours if paths_overlap(path, own))
+        for left, right in ((theirs, observed), (changed, ours)):
+            clashes.extend((other, path, own) for path in left for own in right
+                           if paths_overlap(path.casefold(), own.casefold()))
+        if changed and observed:
+            clashes.extend((other, path, own) for path, own in overlap.file_pairs(changed, observed))
+    return clashes
 
 
 def release(B, card, names=None):
@@ -3710,6 +3756,20 @@ def cmd_brief(a):
         B.get(a.id)
         raise TodoError(f"{a.id} is an annotation: brief a card")
     c = B.cards[a.id]
+    tracking = None
+    if a.branch is not None or a.base is not None or a.no_branch:
+        if a.finish is not None or a.no_record or not a.writes:
+            raise TodoError("branch options require a recorded brief with --writes")
+        if a.no_branch:
+            if a.base is not None:
+                raise TodoError("--no-branch cannot be used with --base")
+            tracking = {}
+        else:
+            top = git_of(B)[0]
+            if (not top or a.branch == a.base or not branch_claims.valid(top, a.branch)
+                    or not branch_claims.valid(top, a.base)):
+                raise TodoError("use --branch and --base with two distinct local Git branch names")
+            tracking = dict(branch=a.branch, base=a.base)
     if a.finish is not None:
         have = sorted(e.get("name", "") for e in live_claims(B) if e["card"] == c.id)
         missing = [n for n in a.finish if n not in have]
@@ -3749,12 +3809,19 @@ def cmd_brief(a):
         return
     if a.no_record:
         return
-    clashes = claim(B, c.id, a.name or "", writes, _who(a))
+
+    def report(entry, obs):
+        warning = "warning: " if obs["issues"] else ""
+        label = entry["card"] + (f" as {entry['name']}" if entry.get("name") else "")
+        print(f"{HOST.name} brief: {warning}{label} tracking {branch_claims.summary(obs)}", file=sys.stderr)
+
+    clashes = claim(B, c.id, a.name or "", writes, _who(a), tracking=tracking, report=report)
     if mark_active(B, c):
         print(f"{HOST.name} brief: {c.id} is now active (its card file changed; `{HOST.name} done {c.id}` closes it, "
               f"`{HOST.name} brief {c.id} --finish` ends this claim alone)", file=sys.stderr)
     for e, theirs, ours in clashes:
-        print(f"{HOST.name} brief: warning: {ours} overlaps {theirs}, in the write set briefed for {e['card']} "
+        source = "in the write set briefed for" if theirs in e.get("writes", []) else f"observed on {e['branch']} for"
+        print(f"{HOST.name} brief: warning: {ours} overlaps {theirs}, {source} {e['card']} "
               f"({claim_desc(B, e)}): parallel agents need disjoint write sets (`{HOST.name} brief {e['card']} --finish` "
               "when that agent is done)", file=sys.stderr)
 
@@ -4467,6 +4534,10 @@ def build(prog=None):
                         "belongs to (the one above it)")
     p.add_argument("--read", nargs="+", default=[], metavar="REF",
                    help="more to read first: a file, a file and section, a command that prints a document")
+    binding = p.add_mutually_exclusive_group()
+    binding.add_argument("--branch", metavar="NAME", help="also check changes on this local branch (requires --base and --writes)")
+    binding.add_argument("--no-branch", action="store_true", help="remove branch tracking when replacing a write set")
+    p.add_argument("--base", metavar="NAME", help="local branch to compare from the merge base with --branch")
     p.add_argument("--no-record", action="store_true",
                    help="print the prompt only: record no claim, change no card, warn of nothing")
     p.add_argument("--as", dest="name", metavar="NAME",

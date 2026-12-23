@@ -1,4 +1,4 @@
-"""File declarations in one snapshot. No checkout access or cross-project edges."""
+"""Declared and observed paths in one snapshot. No checkout access or cross-project edges."""
 from collections import defaultdict
 from pathlib import PurePosixPath
 
@@ -66,3 +66,27 @@ class Overlaps:
             others = self.neighbors(card)
             result.update(overlaps=len(others & self.unfinished), conflicts=len(others & self.busy))
         return result
+
+
+def file_pairs(left, right):
+    """Find collisions between literal Git paths without a product of the two diffs.
+
+    A file can replace a directory on the other branch. Check ancestors in both
+    directions, keeping exact matches on the first pass only.
+    """
+    def contained(paths, candidates, exact):
+        index = defaultdict(list)
+        for name in candidates:
+            index[name.casefold()].append(name)
+        for name in paths:
+            key = name.casefold()
+            if exact:
+                for match in index.get(key, ()):
+                    yield name, match
+            while "/" in key:
+                key = key.rpartition("/")[0]
+                for match in index.get(key, ()):
+                    yield name, match
+
+    yield from contained(left, right, True)
+    yield from ((a, b) for b, a in contained(right, left, False))

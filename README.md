@@ -209,7 +209,8 @@ Before assigning work, check for shared files across cards and live claims.
 `conflicts:0` rules out known collisions with ongoing work. Add `unscoped:0`
 to exclude projects with other active or claimed cards missing usable paths.
 Use `overlaps:0` to avoid shared files with any other unfinished card.
-These checks can only see declared paths.
+By default they see declared paths. [Branch tracking](docs/TASKS.md#tracking-a-branch)
+adds changes Git sees in a worker's checkout, including untracked files.
 
 Scripts get an ordered `results` array, a `total` before limiting and an
 `unavailable` list. Check that list before treating an empty result as definitive.
@@ -494,6 +495,20 @@ already in agent b's write set. When an agent finishes, end its claim so it stop
 ```bash
 agenda brief T-5 --finish api
 ```
+
+If a worker has a dedicated branch, include its local name and the local base
+when handing out the brief. Run this from the coordinator's checkout.
+
+```sh
+agenda brief T-5 --writes src/refunds.py --branch work/refunds --base main
+agenda show T-5
+agenda query 'ready:yes conflicts:0 unscoped:0'
+```
+
+If the worker also edits a shared test fixture, later briefs and conflict queries
+take it into account. The brief still authorizes only `src/refunds.py`. Agenda
+checks local Git data on demand and warns when it cannot verify the checkout.
+Use a dedicated worktree since every visible change there counts.
 
 A claim expires after 24 hours without a refresh. The `active` status in the card
 remains until changed. After confirming work has stopped, use `agenda edit T-5 --status open`

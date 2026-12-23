@@ -295,7 +295,7 @@ is replaced (`agenda edit N-4 --no-pin`). Annotations are never deleted: they ar
 | `annotate [ID...] --title T [--note TEXT] [--author WHO] [--pin] [--date D]` | Write an annotation over these cards (4). |
 | `handoff --note TEXT [ID...] [--next ID...] [--author WHO] [--title T] [--date D] [--force]` / `handoff --template` / `handoff --last` | End a session: a pinned handoff the next `agenda next` prints first (1); unpins the previous one; `--next` sets the markers. |
 | `move ID... --to KEY\|PATH [--dry-run] [--renumber] [--date D]` | Carry cards to another backlog: their ids kept where free (else new ones), links and annotations carried, a stub left behind (5.2). |
-| `brief ID [--writes PATH...] [--read REF...] [--as NAME] [--who NAME] [--no-record]` / `brief ID --finish [NAME...]` | The card as the prompt for an agent you start: its write set, what to read, the card, the agent brief (5.3). With `--writes` it records a claim and the card becomes active; it warns when write sets overlap, and `--finish` ends claims (5.4). |
+| `brief ID [--writes PATH...] [--branch NAME --base NAME \| --no-branch] [--read REF...] [--as NAME] [--who NAME] [--no-record]` / `brief ID --finish [NAME...]` | The card as the prompt for an agent you start: its write set, what to read, the card, the agent brief (5.3). With `--writes` it records a claim and the card becomes active; it warns when write sets overlap, and `--finish` ends claims (5.4). |
 | `notes [ID] [--full]` | The annotations, pinned first, or those naming a card. |
 | `decisions [--open]` | Every decision record: id, how many open cards name it, title, path, what it left open; `--open` only what is still open, less the lines since settled (5.5). |
 | `office` | Connect projects to an optional local Post Office (5.10). |
@@ -461,8 +461,9 @@ declared path, just like `file`.
 | Which ready cards share nothing declared by other unfinished cards? | `ready:yes overlaps:0 unscoped:0` |
 | Which busy cards need better file lists? | `(status:active OR claimed:yes) -has:overlaps` |
 
-Agenda combines each card's `files` with its live claims' write sets for
-these comparisons. It ignores case, slash direction and duplicate paths.
+Agenda combines each card's `files` with its live claims' write sets and any
+[observed branch changes](#tracking-a-branch) for these comparisons.
+It ignores case, slash direction and duplicate paths.
 Equal paths and containment in either direction count as collisions.
 For example, `src/layout` covers `src/layout/page.py` even without a trailing
 slash, but leaves `src/layouts` alone. Only `shares-path` also matches files
@@ -487,9 +488,10 @@ wildcard (`*`, `?`) makes a list incomplete. Known paths still flag
 collisions for other cards. The incomplete card itself cannot match a
 negative comparison or any numeric `overlaps` or `conflicts` test, even
 zero. Use `-has:overlaps` to find these cards. Presence on either
-`shares-` field also tests for a complete list. These checks read
-declarations only. They cannot detect omitted files or guarantee that
-two changes will work together.
+`shares-` field also tests for a complete list. These checks cannot
+detect work outside the declarations and tracked
+branches or guarantee that two changes will work together. The `file` and
+`path` fields still search the card's own list.
 
 **Fields by result type.** Use `type:card`, `type:decision`, `type:annotation`,
 `type:review`, `type:request`, `type:message` or `type:thread`. Ask for
@@ -718,6 +720,46 @@ never do (outside git it is the backlog's folder). A claim lapses 24 hours after
 session that died does not hold a card forever; the `active` in the card file does not lapse, and its date shows
 how old it is. Give such a card back with `edit ID --status open`. A backlog with active cards needs this version
 of the tool wherever it is checked: an older `check` rejects the status and the field.
+
+#### Tracking a branch
+
+Give a worker a dedicated worktree. The coordinator can attach its branch
+to an ordinary claim, including a named work package.
+
+```sh
+agenda brief T-24 --as layout --writes src/layout/ --branch work/layout --base main
+agenda show T-24 --format json
+agenda query 'ready:yes conflicts:0 unscoped:0'
+agenda brief T-24 --as layout --writes src/layout/ --no-branch
+```
+
+Use two distinct local branch names. Both options require a recorded brief
+with `--writes`. Refreshing the same claim keeps the branch pair unless you
+replace it or pass `--no-branch`. Finishing the claim ends tracking. Older
+clients see the declared writes and can drop tracking if they replace that
+claim. Upgrade the participants before relying on branch checks.
+
+Each new inspection uses the current tips and their unique merge base. If
+`main` advances, work that landed only there stays out of the comparison.
+After a rebase the next inspection uses the new history. Agenda finds the
+branch's checkout through Git, even when the brief came from another
+worktree. It reads local data without fetching, switching branches or
+refreshing the index on disk. Reading a claim does not renew it.
+
+`show` reports the branch, base and revisions. In card JSON a tracked claim
+adds `observed`, with `branch`, `base`, `head`, `base_head`, `merge_base`,
+`committed`, `staged`, `unstaged`, `untracked` and `issues`. A rename counts
+under both names and a deletion under its old name. Ignored untracked files
+stay out. All changes in the checkout count regardless of who made them.
+Only the branch pair is added to local claim storage. Observed paths do
+not grant permission to edit, change card files or enter the agent prompt.
+
+Missing refs, a comparison failure, a changing tip or a branch without one
+verifiable checkout leave the observation incomplete. For example, a rebase
+may temporarily detach the checkout. Known paths still warn. The affected
+card cannot establish independence and counts toward other cards' `unscoped`.
+Use `conflicts:0 unscoped:0` together and inspect any incomplete claim with
+`show`. Run the query again after the checkout settles.
 
 #### Human checks
 

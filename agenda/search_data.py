@@ -3,7 +3,7 @@ from collections import defaultdict
 from dataclasses import replace
 from pathlib import PureWindowsPath
 
-from . import cli, reviews
+from . import branch_claims, cli, reviews
 from .query import Row, timestamp
 from .workload import DESK
 
@@ -103,7 +103,7 @@ def card(record, project, data, groups, events, notes, agent):
     parts = [p for p in record.passages[1:] if not p.field.startswith("N-")]
     row = make(record, project, values, title=record.passages[:1], body=parts)
     # Keep a marker for excluded paths so a partial list can never establish independence.
-    writes = (path for claim in data["claims"] for path in claim.get("writes", ()))
+    writes = (path for claim in data["claims"] for path in branch_claims.paths(claim))
     row.declarations = declarations + tuple(p if isinstance(p, str) and relative(p) else None for p in writes)
     for p in parts:
         key = {cli.HUMAN_CHECK: "check", cli.CRITERIA: "criteria", "Description": "description",
