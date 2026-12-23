@@ -55,6 +55,26 @@ def test_scoped_ids_and_explicit_field_intent():
             Query(text, scope)
 
 
+def test_accepted_check_changes_readiness_and_sole_blocker_counts(organization, reader_command):
+    run = reader_command
+    run("new", "T", "Strict", "--depends", "T-1", output=False)
+    run("new", "T", "Export", "--depends", "T-1", "--accept-waiting", "T-1", output=False)
+    assert snapshot(organization).find("unblocks:2")[0].source.id == "T-1"
+    run("wait-for-check", "T-1", "--steps", "Try portrait", output=False)
+    find = snapshot(organization).find
+    view = Reader(organization["compiler"] / "todo").overview()
+    assert [r["card"] for r in view.rows["turns"]] == ["T-3"]
+    assert [r["card"] for r in view.rows["blocked"]] == ["T-2"]
+    assert [h.source.id for h in find("ready:yes accept-waiting:T-1")] == ["T-3"]
+    assert [h.source.id for h in find("blocker:T-1")] == ["T-2"]
+    assert [h.source.id for h in find("unblocks:1")] == ["T-1"]
+    run("edit", "T-3", "--status", "active", output=False)
+    run("reopen", "T-1", "--note", "Clipped", output=False)
+    find = snapshot(organization).find
+    assert [h.source.id for h in find("at-risk:T-1 has:at-risk blocked:yes")] == ["T-3"]
+    assert [h.source.id for h in find("unblocks:2")] == ["T-1"]
+
+
 def test_cards_sections_decisions_notes_and_ordering(organization, reader_command):
     run = reader_command
     root = organization["compiler"] / "todo"

@@ -398,13 +398,26 @@ agenda list --status waiting
 agenda show T-7
 ```
 
-The card stays open, marked `w`. Agenda releases all claims and clears the next marker. It blocks dependent work and leaves the agent queue.
+The card stays open, marked `w`. Agenda releases all claims and clears the next marker. It leaves the agent queue and blocks dependent work by default.
 If the check fails, use `agenda reopen T-7 --note "Page two clips the right margin"`.
 After a fix, request another check. When it passes, close the card with the usual
 criterion verdicts and a note saying who tried what. Each attempt stays in Notes.
 
-Upgrade all readers and CI before using `waiting`. Commit the card so other
-worktrees can pick up the change. See [human checks](docs/TASKS.md#human-checks).
+If export can use the implementation before the preview passes, grant that
+exception on export alone. Other consumers of T-7 still wait.
+
+```bash
+agenda new T "Export preview" --depends T-7 --accept-waiting T-7
+agenda query 'accept-waiting:T-7'
+agenda query 'has:at-risk'
+```
+
+A failed or withdrawn check blocks new claims on that consumer. Agenda flags work
+already underway or completed and preserves existing claims.
+
+Upgrade readers, hooks and CI **before** using either `waiting` or
+`accept_waiting`. Older checkers reject the new field. Existing cards need no
+migration. See [human checks](docs/TASKS.md#human-checks).
 
 ### A build plan: many linked cards at once
 

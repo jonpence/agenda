@@ -1,7 +1,7 @@
 """One dependency graph per reader snapshot. Nodes are (permanent project ID, local card ID)."""
 from collections import defaultdict
 
-from .cli import ID_RE
+from .cli import ID_RE, exception_problem
 from .office_store import OfficeError
 
 
@@ -21,8 +21,8 @@ class Dependencies:
 
     @staticmethod
     def valid_references(card):
-        return isinstance(card.depends, list) and all(isinstance(dep, str) and ID_RE.fullmatch(dep)
-                                                      for dep in card.depends)
+        return (not exception_problem(card.depends, getattr(card, "accept_waiting", []))
+                and all(ID_RE.fullmatch(dep) for dep in card.depends))
 
     def _read(self, node):
         project, ident = node
@@ -92,6 +92,9 @@ class Dependencies:
             status, _ = self._node(target)
             if cycle:
                 state, reason = "blocked", "dependency cycle"
+            elif (status == "waiting" and not unknown and node[0] == target[0]
+                  and self._accepted(node, target)):
+                state, reason = "satisfied", "waiting"
             elif status in ("open", "active", "waiting"):
                 state, reason = "blocked", status
             elif unknown:
@@ -100,6 +103,11 @@ class Dependencies:
                 state, reason = "satisfied", "done"
             rows.append(dict(target=self.reader.label(target), state=state, reason=reason))
         return rows
+
+    def _accepted(self, node, target):
+        backlog = self.reader.backlog(node[0])
+        card = backlog.cards[node[1]]
+        return getattr(card, "accept_waiting", []) and backlog.accepts_implementation(card, backlog.cards[target[1]])
 
     def problems(self, project):
         """Include stale edge sources even if their card disappeared from the checkout."""

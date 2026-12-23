@@ -63,8 +63,9 @@ def standalone(backlog, requests):
         item = dict(card=card.id)
         blockers = backlog.blocked(card)
         if blockers:
-            rows["blocked"].append(dict(item, blockers=[dict(target=ref, reason=backlog.cards[ref].status)
-                                                       for ref in blockers]))
+            reasons = [dict(target=ref, reason=backlog.cards[ref].status if ref in backlog.cards else "missing")
+                       for ref in blockers]
+            rows["blocked"].append(dict(item, blockers=reasons))
         if card.status == "waiting":
             rows["human_checks"].append(item)
         elif cli.taken(backlog, card):

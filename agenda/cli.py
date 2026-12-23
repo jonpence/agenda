@@ -22,7 +22,9 @@ import tempfile
 import textwrap
 import time
 import tomllib
+from collections import defaultdict
 from contextlib import contextmanager, nullcontext
+from functools import cached_property
 
 from . import publication, reviews, state
 from .office_store import OfficeError
@@ -30,8 +32,8 @@ from .office_store import OfficeError
 FENCE = "+++"
 SETTINGS = "todo.toml"
 CARD_FIELDS = ["id", "name", "title", "kind", "priority", "status", "created", "started", "done", "next", "size",
-               "needs", "depends", "relates", "found", "decisions", "files"]
-OMIT_EMPTY = ("decisions", "found")   # written only when not empty, so cards from before them do not change on disk
+               "needs", "depends", "accept_waiting", "relates", "found", "decisions", "files"]
+OMIT_EMPTY = ("decisions", "found", "accept_waiting")   # written only when not empty, so cards from before them do not change on disk
 # found: the cards whose work turned this one up (`new` fills it in when the card worked on here is plain: the one
 # active in this checkout, or the one the branch is named for). Read both ways, as relates is.
 # A card's short name, shown beside its id: two to four words of lower-case letters and digits joined by hyphens
@@ -98,7 +100,7 @@ Task cards for a repository: one Markdown file per card, sorted, picked, linked 
 
 The backlog contains todo.toml, one `<ID>.md` per card, annotations under notes/ and review events under
 reviews/<ID>/. A card is Markdown with TOML front matter between `+++` lines (id, title, kind, priority,
-status, created, done, next, size, needs, depends, relates, files; and name, found and decisions, optional) and the sections
+status, created, done, next, size, needs, depends, relates, files; and name, found, accept_waiting and decisions, optional) and the sections
 Description, Acceptance criteria and Notes. Waiting cards also have a Human check section. No database. Priority 1 is
 the most urgent. decisions names decision records (todo.toml [decisions] says where they are), which show prints with
 what each left open.
@@ -447,7 +449,7 @@ class Item:
             raise AttributeError(k)
         defaults = {"name": "", "title": "", "kind": "", "priority": 3, "status": "open", "created": "", "started": "",
                     "done": "", "next": False, "size": "", "needs": "", "depends": [], "relates": [], "found": [],
-                    "decisions": [],
+                    "decisions": [], "accept_waiting": [],
                     "files": [], "author": "", "cards": [],
                     "pinned": False, "handoff": False}
         if k == "id":
@@ -565,6 +567,19 @@ def publish(changes, book=None, dry_run=False):
             book.reserve()
         for item, order, text in prepared:
             item.save(order, text)
+
+
+def exception_problem(depends, accepted):
+    """Exceptions annotate existing edges. Never remove an edge from an older picker's graph."""
+    if not isinstance(accepted, list) or not all(isinstance(i, str) for i in accepted):
+        return "accept_waiting must be a list of local prerequisites"
+    if len(set(accepted)) != len(accepted):
+        return "accept_waiting contains a duplicate prerequisite"
+    if not isinstance(depends, list) or not all(isinstance(i, str) for i in depends):
+        return "depends must be a list of local prerequisites"
+    for ident in accepted:
+        if depends.count(ident) != 1:
+            return f"accept_waiting requires {ident} exactly once in depends"
 
 
 class Backlog:
@@ -731,20 +746,86 @@ class Backlog:
     def private_blockers(self, c):
         return [row["target"] for row in self.private_dependencies(c) if row["state"] != "satisfied"]
 
+    def exception_error(self, c):
+        if problem := exception_problem(c.depends, c.accept_waiting):
+            return problem
+        # Include strict links in the return path, even through closed cards.
+        seen = set()
+        stack = list(c.accept_waiting)
+        while stack:
+            ident = stack.pop()
+            if ident == c.id:
+                return f"dependency cycle through {c.id}"
+            if ident in seen:
+                continue
+            seen.add(ident)
+            other = self.cards.get(ident)
+            if other and isinstance(other.depends, list):
+                stack.extend(i for i in other.depends if isinstance(i, str))
+
+    def accepts_implementation(self, c, target):
+        if not target or target.id not in c.accept_waiting or self.exception_error(c):
+            return False
+        return target.status == "done" or (target.status == "waiting" and not next(waiting_problems(target), None))
+
     def local_blockers(self, c):
-        return [d for d in c.depends if d in self.cards and self.cards[d].open]
+        if problem := exception_problem(c.depends, c.accept_waiting):
+            raise TodoError(f"{c.id}: {problem}")
+        blocked = []
+        for ident in c.depends:
+            target = self.cards.get(ident)
+            if ident in c.accept_waiting:
+                if not self.accepts_implementation(c, target):
+                    blocked.append(ident)
+            elif (target and target.open) or (not target and c.accept_waiting):
+                blocked.append(ident)
+        return blocked
+
+    @cached_property
+    def risks(self):
+        """Derive warnings once per reader snapshot, following started work past completed cards."""
+        broken = []
+        for card in self.cards.values():
+            if card.accept_waiting:
+                broken.extend((card.id, i) for i in self.local_blockers(card) if i in card.accept_waiting)
+        if not broken:
+            return {}
+        started = {c.id for c in self.cards.values() if c.status in ("active", "waiting", "done")
+                   or (c.status == "open" and (c.started or taken(self, c)))}
+        consumers = defaultdict(list)
+        for ident in started:
+            for dep in self.cards[ident].depends:
+                consumers[dep].append(ident)
+        risk = defaultdict(set)
+        while broken:
+            ident, source = broken.pop()
+            if ident in started and source not in risk[ident]:
+                risk[ident].add(source)
+                broken.extend((other, source) for other in consumers[ident])
+        return {ident: sorted(sources) for ident, sources in risk.items()}
+
+    def at_risk(self, c):
+        return self.risks.get(c.id, [])
 
     def blocked(self, c):
         return self.local_blockers(c) + self.private_blockers(c)
 
     def waiting_on(self, c):
-        return [i for i in self.local_blockers(c) if self.cards[i].status == "waiting"]
+        return [i for i in self.local_blockers(c) if i in self.cards and self.cards[i].status == "waiting"]
 
     def pending_check(self, c):
         return c.status == "waiting" or bool(self.waiting_on(c))
 
+    def claim_barrier(self, c):
+        if self.pending_check(c):
+            return "pending a human check"
+        # An exception only grants access once the whole set of prerequisites is satisfied.
+        if c.accept_waiting and (blocked := self.local_blockers(c)):
+            return "blocked by " + ", ".join(blocked)
+        return ""
+
     def marked_next(self, c):
-        return c.next and c.workable and not self.waiting_on(c)
+        return c.next and c.workable and not self.claim_barrier(c)
 
     def related(self, c):
         """[(card, how)] for every card linked to `c`, either way."""
@@ -810,8 +891,15 @@ class Backlog:
                 out.extend(f"{where}: {problem}" for problem in waiting_problems(c))
             if c.status == "active" and not c.started:
                 out.append(f"{where}: active but no started date")
+            if problem := self.exception_error(c):
+                out.append(f"{where}: {problem}")
             for k in ("depends", "relates", "found"):
-                for r in getattr(c, k):
+                links = getattr(c, k)
+                if not isinstance(links, list) or not all(isinstance(r, str) for r in links):
+                    if k != "depends":
+                        out.append(f"{where}: {k} must be a list of local card IDs")
+                    continue
+                for r in links:
                     if r not in self.cards:
                         out.append(f"{where}: {k} names {r}, which is not a card")
                     elif r == i:
@@ -1091,8 +1179,13 @@ def show_note(n, out):
 
 
 def dependency_lines(B, c):
-    return [f"Private dependency {row['target']}: {row['state']} ({row['reason']})"
-            for row in B.private_dependencies(c)]
+    lines = [f"Private dependency {row['target']}: {row['state']} ({row['reason']})"
+             for row in B.private_dependencies(c)]
+    if c.accept_waiting:
+        lines.append("Accepts while awaiting a human check: " + ", ".join(c.accept_waiting))
+    if risk := B.at_risk(c):
+        lines.append("Work at risk from: " + ", ".join(risk))
+    return lines
 
 
 def show_card(B, c, brief=False, skip_notes=(), git=None):
@@ -1101,8 +1194,9 @@ def show_card(B, c, brief=False, skip_notes=(), git=None):
     out.extend(dependency_lines(B, c))
     blocked = B.local_blockers(c)
     if c.depends:
+        label = "BLOCKED by" if c.accept_waiting else "BLOCKED by open"
         out.append(_label(f"depends on: {', '.join(c.depends)}")
-                   + (P(f"   (BLOCKED by open {', '.join(blocked)})", "magenta") if blocked else ""))
+                   + (P(f"   ({label} {', '.join(blocked)})", "magenta") if blocked else ""))
     if waiting := B.waiting_on(c):
         out.append(_label("awaiting human check: " + ", ".join(waiting)))
     if c.relates:
@@ -1209,6 +1303,10 @@ def card_json(B, c, records=False):
            "criteria": [{"n": n, "text": it.text, "verdict": it.verdict, "reason": it.reason}
                         for n, it in enumerate(criteria(c.section(CRITERIA))[1], 1)],
            "path": c.path, "body": c.body}
+    if not c.accept_waiting:
+        out.pop("accept_waiting")
+    if risk := B.at_risk(c):
+        out["at_risk"] = risk
     if c.status == "waiting":
         out["human_check"] = c.section(HUMAN_CHECK)
     if waiting := B.waiting_on(c):
@@ -1456,7 +1554,7 @@ def cmd_pick(a):
     skipped_user = [c for c in cs if not B.agent_kind(c.kind)] if not a.any_kind else []
     cs = [c for c in cs if c not in skipped_user]
     blocked = [c for c in cs if B.blocked(c) and
-               (not a.blocked or (a.claim and (B.waiting_on(c) or B.private_blockers(c))))]
+               (not a.blocked or (a.claim and (B.claim_barrier(c) or B.private_blockers(c))))]
     cs = [c for c in cs if c not in blocked]
     active = [c for c in cs if taken(B, c)] if not a.active else []
     cs = [c for c in cs if c not in active]
@@ -1513,7 +1611,10 @@ def cmd_pick(a):
         if reader:
             left.append(f"{len(blocked)} blocked by dependencies (use show --office for details)")
         else:
-            left.append(f"{len(blocked)} blocked by open dependencies ({hint})")
+            if any(c.accept_waiting for c in blocked):
+                left.append(f"{len(blocked)} blocked by dependencies (use show for details)")
+            else:
+                left.append(f"{len(blocked)} blocked by open dependencies ({hint})")
     if left_active:
         left.append(left_active)
     if not_routine:
@@ -1775,6 +1876,8 @@ def _local_ids(ids):
 
 
 def _ids_exist(B, ids):
+    if not all(isinstance(i, str) for i in ids):
+        raise TodoError("Expected local card IDs as text")
     _local_ids(ids)
     bad = [i for i in ids if i not in B.cards]
     if bad:
@@ -1788,7 +1891,7 @@ def _new_card(B, ident, f):
             "status": "open", "created": f.get("date") or today(), "next": bool(f.get("next")),
             "name": f.get("name") or "", "size": f.get("size") or "", "needs": f.get("needs") or "", "depends": list(f.get("depends", [])),
             "relates": list(f.get("relates", [])), "found": list(f.get("found") or []),
-            "decisions": list(f.get("decisions", [])),
+            "decisions": list(f.get("decisions", [])), "accept_waiting": list(f.get("accept_waiting", [])),
             "files": list(f.get("files", []))}
     pairs = [("Description", f.get("description") or "(to write: what, why, where to start)"),
              ("Acceptance criteria", "\n".join(f"- {x}" for x in f.get("accept", [])) or "(to write: when is it done)"),
@@ -1862,7 +1965,7 @@ def _check_kind_priority(B, kind, pr):
 
 # The options of `todo new` that describe one card, with their argparse defaults (--from-file takes none of them).
 NEW_CARD_OPTIONS = {"name": "", "priority": None, "size": "", "needs": "", "description": None, "accept": [], "depends": [], "relates": [],
-                    "found": None, "decisions": [], "files": [], "note": None, "next": False, "date": None}
+                    "accept_waiting": [], "found": None, "decisions": [], "files": [], "note": None, "next": False, "date": None}
 
 
 def cmd_new(a):
@@ -1881,6 +1984,8 @@ def cmd_new(a):
         raise TodoError(problems[0])
     a.found, found_how = _found_for(B, a.found)
     _ids_exist(B, a.depends + a.relates + a.found)
+    if problem := exception_problem(a.depends, a.accept_waiting):
+        raise TodoError(problem)
     a.decisions = _record_ids(a.decisions)
     problems = B.decision_problems(a.decisions)
     if problems:
@@ -1914,7 +2019,7 @@ FILE_FIELDS = {
     "size": (str, "a text"), "needs": (str, "a text"), "description": (str, "a text"),
     "accept": ((str, list), "a text or a list of texts"),
     "depends": (list, "a list of keys or ids"), "relates": (list, "a list of keys or ids"),
-    "found": (list, "a list of keys or ids"),
+    "found": (list, "a list of keys or ids"), "accept_waiting": (list, "a list of keys or ids"),
     "decisions": (list, "a list of decision record ids"),
     "files": (list, "a list of paths"), "note": (str, "a text"), "next": (bool, "true or false"),
     "date": (str, "a YYYY-MM-DD text"),
@@ -2017,6 +2122,8 @@ def parse_card_file(B, text, source="FILE", book=None):
                 if r == c.get("key"):
                     problems.append(f"{where}: {k} names the card itself")
         problems += [f"{where}: {p}" for p in B.decision_problems(f.get("decisions", []))]
+        if problem := exception_problem(f.get("depends", []), f.get("accept_waiting", [])):
+            problems.append(f"{where}: {problem}")
         merged.append(f)
     deps = {c["key"]: [d for d in f.get("depends", []) if d in keys and d != c["key"]]
             for c, f in zip(cards, merged) if c.get("key")}
@@ -2037,7 +2144,7 @@ def parse_card_file(B, text, source="FILE", book=None):
     for _, _, f in out:
         if "found" not in f and inferred and inferred[0]:
             f["found"], f["found_how"] = list(inferred[0]), inferred[1]
-        for k in ("depends", "relates", "found"):
+        for k in ("depends", "accept_waiting", "relates", "found"):
             f[k] = list(dict.fromkeys(ids.get(r, r) for r in f.get(k, [])))
     return out
 
@@ -2053,7 +2160,7 @@ def new_from_file(a):
     warn_clashes(book)
     w = max(len(k or "-") for _, k in items)
     for it, key in items:
-        links = "".join(f"  {k} {', '.join(it.meta[k])}" for k in ("depends", "relates", "found") if it.meta[k])
+        links = "".join(f"  {k} {', '.join(it.meta[k])}" for k in ("depends", "accept_waiting", "relates", "found") if it.meta[k])
         print(f"{key or '-':{w}s} -> {it.id:<7} {_clip(it.meta['title'], 70)}{links}")
     how = next((f["found_how"] for _, _, f in cards if f.get("found_how")), "")
     if how:
@@ -2098,11 +2205,29 @@ def _finish_check(c, date):
     c.add_note(f"Human check {date}:\n\n" + textwrap.indent(steps, "> "))
 
 
+def _dependents(B, c):
+    return {o.id: bool(B.blocked(o)) for o in B.cards.values() if c.id in o.depends}
+
+
+def _report_dependents(B, c, before):
+    ready = [i for i, blocked in before.items() if blocked and B.cards[i].open and not B.blocked(B.cards[i])]
+    risk = []
+    for other in B.cards.values():
+        if c.id in B.at_risk(other):
+            state = "claimed" if other.status == "open" and taken(B, other) else other.status
+            risk.append(f"{other.id} ({state})")
+    if ready:
+        print("now unblocked: " + ", ".join(ready))
+    if risk:
+        print(f"work at risk from {c.id}: " + ", ".join(risk))
+
+
 def cmd_human_check(a):
     B = _load(a)
     c = B.get(a.id)
     if a.id not in B.cards:
         raise TodoError(f"{a.id} is an annotation, expected a card")
+    before = _dependents(B, c)
     date = today()
     if hasattr(a, "steps"):
         if not c.workable:
@@ -2131,6 +2256,7 @@ def cmd_human_check(a):
     publish([(B, c, CARD_FIELDS)])
     release(B, c.id)
     print(f"{c.id} {c.status} {date}")
+    _report_dependents(B, c, before)
 
 
 def cmd_done(a):
@@ -2139,6 +2265,7 @@ def cmd_done(a):
     if a.id not in B.cards:
         raise TodoError(f"{a.id} is an annotation; `{HOST.name} edit {a.id} --no-pin` retires it")
     date = a.date or today()
+    before = _dependents(B, c)
     was_next = bool(c.next) and c.open
     if c.status == "waiting":
         note = _check_text(a.note, "--note")
@@ -2152,9 +2279,7 @@ def cmd_done(a):
     publish([(B, c, CARD_FIELDS)])
     release(B, c.id)
     print(f"{c.id} {c.meta['status']} {date}")
-    waiting = [o for o in B.cards.values() if a.id in o.depends and o.open and not B.blocked(o)]
-    if waiting:
-        print("now unblocked: " + ", ".join(o.id for o in waiting))
+    _report_dependents(B, c, before)
     if was_next and not any(B.marked_next(o) for o in B.cards.values()):
         top = most_urgent(B)
         print(f"{c.id} was the last card marked next: `{HOST.name} next` now starts from "
@@ -2197,6 +2322,14 @@ def cmd_edit(a):
     if a.title and len(items) > 1:
         raise TodoError("--title names one card: give one ID")
     plans = [(it, _edit(B, it, a)) for it in items]        # every change checked before anything is written
+    if any({"depends", "accept_waiting"}.intersection(changed) for _, (_, changed) in plans):
+        # Validate the final graph before writing even the first card of a multi-edit.
+        for card in B.cards.values():
+            if "accept_waiting" in card.meta or card in items:
+                if problem := B.exception_error(card):
+                    raise TodoError(f"{card.id}: {problem}")
+                if card.accept_waiting:
+                    _ids_exist(B, card.depends)
     publish([(B, it, order) for it, (order, _) in plans])
     for it, (_, changed) in plans:
         print(f"{it.id}: {', '.join(dict.fromkeys(changed))} updated ({it.path})")
@@ -2242,7 +2375,7 @@ def _edit(B, it, a):
         k, v = _parse_set(kv)
         if k not in order:
             raise TodoError(f"--set {k}: not a field (fields: {', '.join(order)})")
-        if k in ("depends", "relates", "found", "cards"):
+        if k in ("depends", "accept_waiting", "relates", "found", "cards"):
             _local_ids(v if isinstance(v, list) else [v])
         it.meta[k] = v
         changed.append(k)
@@ -2251,7 +2384,7 @@ def _edit(B, it, a):
         if not isinstance(it.meta.get(k, []), list):
             raise TodoError(f"--add {k}: not a list field")
         vals = v if isinstance(v, list) else [v]
-        if k in ("depends", "relates", "found", "cards"):
+        if k in ("depends", "accept_waiting", "relates", "found", "cards"):
             _ids_exist(B, vals)
         if k == "decisions":
             vals = _record_ids(vals)
@@ -2278,11 +2411,13 @@ def _edit(B, it, a):
         else:
             it.add_note(_text(a.append_note, "--append-note"))
         changed.append("notes")
+    if is_note and "accept_waiting" in changed:
+        raise TodoError("accept_waiting belongs on a card")
     if not is_note:
         if was_waiting != (it.status == "waiting") or (was_waiting and "status" in changed):
             raise TodoError(f"{it.id}: use wait-for-check, reopen or done to change human check status")
-        if it.status == "active" and B.waiting_on(it) and "status" in changed:
-            raise TodoError(f"{it.id}: cannot claim work pending a human check")
+        if it.status == "active" and "status" in changed and (reason := B.claim_barrier(it)):
+            raise TodoError(f"{it.id}: cannot claim work {reason}")
         if was_waiting:
             problem = next(waiting_problems(it), None)
             if problem:
@@ -2603,7 +2738,7 @@ def plan_move(S, T, ids, date, renumber=False, book=None):
     for c in moved:
         new = remap[c.id]
         meta, lost = dict(c.meta, id=new), []
-        for k in ("depends", "relates", "found"):
+        for k in ("depends", "accept_waiting", "relates", "found"):
             meta[k] = [remap[r] for r in getattr(c, k) if r in mset]
             lost += [(k, r) for r in getattr(c, k) if r not in mset]
         recs = [r for r in c.decisions if isinstance(r, str)]
@@ -2627,10 +2762,10 @@ def plan_move(S, T, ids, date, renumber=False, book=None):
     for o in S.cards.values():
         if o.id in mset:
             continue
-        hits = [(k, r) for k in ("depends", "relates", "found") for r in getattr(o, k) if r in mset]
+        hits = [(k, r) for k in ("depends", "accept_waiting", "relates", "found") for r in getattr(o, k) if r in mset]
         if not hits:
             continue
-        for k in ("depends", "relates", "found"):
+        for k in ("depends", "accept_waiting", "relates", "found"):
             o.meta[k] = [r for r in getattr(o, k) if r not in mset]
         o.add_note(f"On {date} cards it links to moved to {_bname(T)}, so those links became this note (links do not "
                    "resolve across backlogs): " + "; ".join(f"{k} {_ref(T, remap[r])} (was {r})" for k, r in hits)
@@ -2973,8 +3108,8 @@ def claim(B, card, name="", writes=None, who="", entries=None):
     and give its overlaps with the repository's other live claims, the card's other work packages included:
     [(their claim, their path, ours)]. `entries`: the list of a _Claims block already open."""
     c = B.cards.get(card)
-    if c and B.pending_check(c):
-        raise TodoError(f"{card}: cannot claim work pending a human check")
+    if c and (reason := B.claim_barrier(c)):
+        raise TodoError(f"{card}: cannot claim work {reason}")
     _, repo = _record(B, "claims")
     _, where = checkout_of(B)
 
@@ -2995,6 +3130,7 @@ def claim(B, card, name="", writes=None, who="", entries=None):
         with _Claims(B) as es:
             out = run(es)
     B._claims = None
+    B.__dict__.pop("risks", None)
     return out
 
 
@@ -3007,6 +3143,7 @@ def release(B, card, names=None):
         for e in gone:
             es.remove(e)
     B._claims = None
+    B.__dict__.pop("risks", None)
     return [e.get("name", "") for e in gone]
 
 
@@ -3596,10 +3733,10 @@ def cmd_brief(a):
             raise TodoError(f"{c.id}: unresolved private dependencies, omit --writes for a read-only brief")
         print(f"# Read-only brief for {c.id} (unresolved private dependencies)\n\n" + md_card(B, c))
         return
-    if B.pending_check(c):
+    if reason := B.claim_barrier(c):
         if writes:
-            raise TodoError(f"{c.id}: pending a human check, omit --writes for a read-only brief")
-        print(f"# Read-only brief for {c.id} (pending a human check)\n\n" + md_card(B, c))
+            raise TodoError(f"{c.id}: {reason}, omit --writes for a read-only brief")
+        print(f"# Read-only brief for {c.id} ({reason})\n\n" + md_card(B, c))
         return
     recs = [(B.record_path(r), "a decision record the card names") if r else
             (i, f"a decision record the card names; not found in {B.decisions_dir() or 'a [decisions] folder'}")
@@ -4197,7 +4334,9 @@ def build(prog=None):
                    help="routine: follows what is there, criteria that can be checked; design: a choice not settled")
     p.add_argument("--description", metavar="TEXT", help="what, why, where to start" + text_help)
     p.add_argument("--accept", action="append", default=[], metavar="TEXT", help="an acceptance criterion (repeatable)")
-    p.add_argument("--depends", nargs="+", default=[], metavar="ID", help="cards that must be done first")
+    p.add_argument("--depends", nargs="+", default=[], metavar="ID", help="all prerequisite cards")
+    p.add_argument("--accept-waiting", nargs="+", default=[], metavar="ID",
+                   help="which of --depends may still be awaiting a human check")
     p.add_argument("--relates", nargs="+", default=[], metavar="ID", help="related cards")
     p.add_argument("--found", nargs="+", metavar="ID",
                    help="the cards whose work turned this one up (default: the card worked on here when that is "

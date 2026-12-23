@@ -98,6 +98,8 @@ def card(record, project, data, groups, events, notes, agent):
                   found=refs(project, data["found"]), decision=data["decisions"], review=[e["id"] for e in events],
                   verdict=[{"not checked": "unchecked", "not met": "unmet"}.get(c["verdict"], c["verdict"])
                            for c in data["criteria"]])
+    for key in ("accept_waiting", "at_risk"):
+        values[key.replace("_", "-")] = refs(project, data.get(key, []))
     parts = [p for p in record.passages[1:] if not p.field.startswith("N-")]
     row = make(record, project, values, title=record.passages[:1], body=parts)
     # Keep a marker for excluded paths so a partial list can never establish independence.

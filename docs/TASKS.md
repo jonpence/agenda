@@ -162,7 +162,7 @@ done = ""                  # the date, once done or dropped
 next = true                # the do-this-next marker for an agent
 size = "M"                 # S, M, L, S-M, ...: how much work
 needs = "routine"          # routine | design: what it asks of whoever does it (below); unset says nothing
-depends = ["T-1"]          # must be done first: `pick` leaves the card out while any is open
+depends = ["T-1"]          # all prerequisites, strict unless listed in accept_waiting
 relates = ["T-5"]          # related; `show` lists links both ways
 found = ["T-2"]            # optional: the card whose work turned this one up (below); written only when not empty
 decisions = ["0039"]       # optional: the decision records it rests on (3.1); written only when not empty
@@ -285,7 +285,7 @@ is replaced (`agenda edit N-4 --no-pin`). Annotations are never deleted: they ar
 | `show ID... [--brief]` | A card (or an annotation) in full, its related cards (depends, depended on, relates; both ways), the decision records it names (each with its title, path and what it left open; 3.1) and the annotations naming it; a handoff naming it is one line, its id, date and title, since it names every card of its session and would repeat under each (`show N-<n>` prints it). `--brief` includes the first paragraph, criteria and pending human check. Reviewed cards include a review summary (5.9). |
 | `list [--all \| --status S] [--kind K...] [--max-priority N] [--next] [--file GLOB...] [--relates ID] [--found ID] [--decision ID] [--grep REGEX] [--sort priority\|date\|id]` | One line per card: id (and name, 3), marks (`*` next, `~` active, `w` waiting for a human check, `b` blocked, `x` done, `-` dropped, `>` moved), priority, created, size, title. Default: the cards not closed (open, active and waiting) by priority, then oldest. |
 | `query EXPR [--office NAME] [--limit N]` | [Search records and visible correspondence](#search-fields-and-saved-queries). Use `--fields` or `--saved` for discovery. |
-| `new KIND TITLE [--name NAME] [--priority N] [--size S] [--needs routine\|design] [--description TEXT] [--accept TEXT]... [--depends ID...] [--relates ID...] [--found ID...\|none] [--decisions ID,...] [--files PATH...] [--note TEXT] [--next] [--date D] [--dry-run]` | A card with the next free id of the kind in the repository (5.6), and the card whose work found it (3). |
+| `new KIND TITLE [--name NAME] [--priority N] [--size S] [--needs routine\|design] [--description TEXT] [--accept TEXT]... [--depends ID...] [--accept-waiting ID...] [--relates ID...] [--found ID...\|none] [--decisions ID,...] [--files PATH...] [--note TEXT] [--next] [--date D] [--dry-run]` | A card with the next free id of the kind in the repository (5.6), and the card whose work found it (3). |
 | `new --from-file FILE [--dry-run]` | Many cards from a TOML file, linked by keys local to the file (5.1); `-` reads stdin. Checks the whole file first and writes nothing on any problem; prints each key with its new id. |
 | `wait-for-check ID --steps TEXT` | Record the steps and expected result, clear the next marker and release all claims (5.4). |
 | `reopen ID --note TEXT` | Record a failed check and return a waiting card to open, unclaimed (5.4). |
@@ -343,7 +343,7 @@ non-ASCII character is already a `?` when it arrives.
   document or an issue. `json` is for scripts: a card's front-matter fields as in its file (defaults filled), its
   `body`, `path`, `blocked_by`, `claims` (the live ones, 5.4) and `criteria` (3), and in `show`, `pick` and `next` its `records` (each
   `id`, `found`, `title`, `path`, `unsettled` (`null` when the record has no such section, `""` when it is empty) and `open` (that text less the lines since settled); 3.1); an annotation's fields, `body` and `path`; `next` gives `{"handoff", "next", "suggested", "annotations"}`, `pick` a list of the cards it would pick (`-n`). Neither markdown nor json is ever coloured.
-- Waiting cards add `human_check`. Direct dependents add `waiting_on`. For a card with
+- Waiting cards add `human_check`. Strict dependents add `waiting_on`. For a card with
   recorded events, `show --format json` adds `review` with the round count, latest
   head, finding states and unresolved IDs. `review ID --format json` includes the
   underlying `events` and per-round `coverage` as well.
@@ -501,7 +501,7 @@ card's body and an annotation's body are searched separately.
 | --- | --- |
 | All, where recorded | `type`, `project`, `id`, `title`, `body`, `created`, `activity`, `age`, `idle`, `mentions`, `backlinks` |
 | Card details | `name`, `kind`, `status`, `priority`, `size`, `needs`, `started`, `done`, `claimant`, `file`, `path`, `verdict`, `description`, `criteria`, `notes`, `check` |
-| Card links and workload | `depends`, `blocker`, `relates`, `found`, `decision`, `mail`, `review`, `desk`, `next`, `ready`, `claimed`, `blocked`, `unblocks`, `stale` |
+| Card links and workload | `depends`, `accept-waiting`, `at-risk`, `blocker`, `relates`, `found`, `decision`, `mail`, `review`, `desk`, `next`, `ready`, `claimed`, `blocked`, `unblocks`, `stale` |
 | File comparisons | `shares-files`, `shares-path`, `overlaps`, `conflicts`, `unscoped` |
 | Decision record | `heading`, `unsettled`, `cited-by` |
 | Annotation | `card`, `author`, `pinned`, `handoff` |
@@ -601,7 +601,7 @@ note = "Anything else."
 ```
 
 The fields are `agenda new`'s: `key`, `kind`, `title`, `name`, `priority`, `size`, `needs`, `description`, `accept`,
-`depends`, `relates`, `found`, `decisions`, `files`, `note`, `next`, `date`; a card's own value wins over `[defaults]`.
+`depends`, `accept_waiting`, `relates`, `found`, `decisions`, `files`, `note`, `next`, `date`; a card's own value wins over `[defaults]`.
 `agenda new --from-file FILE` checks the whole file first and writes nothing (exit 2, every problem listed) on: TOML
 that does not parse, an unknown key or a value of the wrong type, a card without a title or kind, a kind or priority
 the backlog does not have, a key used twice or shaped like an id, a name of the wrong form or one an open card or
@@ -627,7 +627,7 @@ What it does, in order:
   every id there or kept, in id order. `--renumber` gives every card a new id that way (F-19, F-22 become F-1, F-2
   when the target has no F card). Annotations are numbered the same way. A card's kind must exist there; if not, the
   error prints the `agenda init --kind` line that adds it.
-- **Links.** `depends` and `relates` between moved cards follow them to the new ids. A link that would cross the two
+- **Links.** `depends`, `accept_waiting` and `relates` between moved cards follow them to the new ids. A link that would cross the two
   backlogs (a moved card on one that stays, or a staying card on one that moves) is taken out of the field and
   written as a line in the card's Notes, naming the other side as `KEY:ID` (`depends game:F-20`; `F-20 in <folder>` for a backlog without a key):
   links resolve within one backlog only, so `pick` no longer counts such a dependency as blocking.
@@ -747,9 +747,9 @@ the previous steps in Notes. Use the dedicated commands for changes to or from w
 duplicate instructions.
 
 Waiting cards count as open. The default list marks them with `w`. JSON includes
-`human_check` on a waiting card and `waiting_on` on direct dependents, alongside the
+`human_check` on a waiting card and `waiting_on` on strict dependents, alongside the
 usual `blocked_by`. Neither `pick` nor `next` offers the waiting card, even with a
-stale handoff or explicit pick flags. A dependent stays blocked until its prerequisite
+stale handoff or explicit pick flags. By default a dependent stays blocked until its prerequisite
 closes. While a human check is pending, `pick --blocked` can display a dependent for
 inspection. Adding `--claim` skips it. Use `brief ID` without a write set for a
 read-only summary of either card. Handoff text remains as originally written.
@@ -757,6 +757,57 @@ read-only summary of either card. Handoff text remains as originally written.
 Existing cards need no conversion. Upgrade all readers, including CI, before using
 this status. Like other card fields it travels in Git. A checkout with an older
 version of the card still sees the previous status. Pick from an up-to-date backlog.
+
+#### Starting before a human check passes
+
+Suppose export can use the preview code while the layout still needs a human
+check. Shipping must wait for that check. Both cards depend on T-7.
+
+```sh
+agenda new T "Export preview" --depends T-7 T-8 --accept-waiting T-7
+agenda new T "Ship preview" --depends T-7
+# On an existing consumer whose depends already includes T-7
+agenda edit T-12 --add accept_waiting=T-7
+agenda edit T-12 --remove accept_waiting=T-7
+```
+
+Keep **all** prerequisites in `depends`. The optional `accept_waiting` list
+names a subset, each ID once. Batch plans can use the same keys in both lists.
+Removing the exception restores the strict rule. To remove the relationship,
+remove both entries in the same edit. `check` rejects duplicate exceptions,
+exceptions without their dependency and cycles through an exception.
+
+Export can start when T-7 is done or has valid instructions and status
+`waiting`, provided T-8 has also cleared. A second waiting card, an open or
+active prerequisite, or an unresolved private dependency still blocks it.
+Office links between projects always stay strict. An accepted prerequisite
+that is dropped, missing or moved away without updating the link cannot satisfy
+the exception. The normal `move` command remaps or cuts both lists together.
+
+`wait-for-check` and `done` announce newly unblocked cards. If a check fails
+or is withdrawn, `reopen` or `done --drop` reports affected work, including
+started work further downstream through completed cards. The direct consumer
+is blocked again, even for `brief --writes` and `pick --blocked --claim`.
+Warnings leave claims, verdicts and statuses in place. They reflect the
+current backlog and clear on a valid retry or completion. Recheck affected
+work before relying on it.
+
+```sh
+agenda query 'accept-waiting:T-7'     # direct consumers granting the exception
+agenda query 'at-risk:T-7'            # work exposed to this unavailable implementation
+agenda query 'has:at-risk'            # all such warnings, including completed cards
+```
+
+`show` and card JSON report the exception and its risks as `accept_waiting`
+and `at_risk` when present. `depends` retains the relationship even when
+`blocked_by`, `waiting_on` and the `unblocks` count no longer include it.
+
+**Upgrade first.** Install a version with `new --accept-waiting` in every
+checkout, hook and CI job before committing the first exception. Readers that
+understand `waiting` but lack exceptions still see the strict dependency while
+the check is pending. Their checkers reject the unfamiliar field and they
+cannot warn about a withdrawal. Remove the exceptions with the new CLI
+before downgrading. No change is needed for backlogs that keep strict links.
 
 ### 5.5 Decision records from their side: list --decision and decisions
 

@@ -685,6 +685,17 @@ def two(tmp_path, monkeypatch, capsys):
     return s, d
 
 
+def test_move_renumbers_waiting_exceptions_and_removes_cut_links(two, capsys):
+    s, d = two
+    assert T.main(["edit", "--dir", s, "T-2", "--add", "accept_waiting=T-1"]) == 0
+    assert T.main(["edit", "--dir", s, "T-3", "--add", "depends=T-2", "--add", "accept_waiting=T-2"]) == 0
+    assert T.main(["move", "--dir", s, "T-2", "T-3", "--to", "dst", "--renumber"]) == 0
+    dest = T.Backlog(d)
+    assert not dest.check()
+    assert dest.cards["T-3"].accept_waiting == dest.cards["T-3"].depends == []
+    assert dest.cards["T-4"].accept_waiting == dest.cards["T-4"].depends == ["T-3"]
+
+
 def test_move_carries_cards_links_and_annotations(two, capsys):
     s, d = two
     rc, out = run(capsys, "move", "--dir", s, "T-3", "T-2", "--to", "dst", "--date", "2026-10-22", "--renumber")

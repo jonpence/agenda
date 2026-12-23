@@ -37,6 +37,19 @@ JSON = (*NEXT, "--format", "json")
 SEND = ("mail", "send", "T-1", "--body", "Private details")
 
 
+def test_local_acceptance_never_weakens_an_office_link(run):
+    run("new", "T", "Export", "--depends", "T-1", "--accept-waiting", "T-1", at="library")
+    run("office", "link", "studio", "T-1", "library:T-1", "--depends", at="compiler")
+    run("wait-for-check", "T-1", "--steps", "Try portrait", at="library")
+    turns = run(*JSON, "--all")
+    actions = {a["card"]: a for a in turns["actions"]}
+    assert actions["library:T-2"]["action"] == "work"
+    assert actions["library:T-1"]["needed_by"] == ["compiler:T-1"]
+    assert "compiler:T-1" not in actions
+    run("reopen", "T-1", "--note", "Clipped", at="library")
+    assert "library:T-2" not in {a["card"] for a in run(*JSON, "--all")["actions"]}
+
+
 def test_latest_recipient_owns_only_their_turn_and_each_round_is_independent(run):
     root = run(*SEND, "--to", "library:main", at="compiler")["id"]
     more = run(*SEND, "--thread", root, "--to", "editor:main", at="compiler")["id"]

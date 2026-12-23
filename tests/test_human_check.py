@@ -131,3 +131,107 @@ def test_waiting_keeps_a_pinned_dependent_out_of_next_until_closure(run):
     assert json.loads(run("next", "--format", "json"))["next"] == []
     run("done", "T-1", "--met", "all", "--note", "Reviewer checked landscape")
     assert json.loads(run("next", "--format", "json"))["next"][0]["id"] == "T-2"
+
+
+def test_acceptance_is_per_edge_and_reopening_preserves_started_work(run, tmp_path):
+    run("new", "T", "Strict", "--depends", "T-1")
+    run("new", "T", "Export", "--depends", "T-1", "--accept-waiting", "T-1", "--next")
+    run("new", "T", "Print", "--depends", "T-1", "--accept-waiting", "T-1")
+
+    def card(ident):
+        return json.loads(run("show", ident, "--format", "json"))[0]
+
+    assert "accept_waiting" not in card("T-2")
+    assert "accept_waiting" not in (tmp_path / "todo/T-2.md").read_text()
+    assert card("T-3")["blocked_by"] == ["T-1"] and "at_risk" not in card("T-3")
+    assert "read-only" in run("brief", "T-3", "--writes", "view", rc=2)
+    assert "now unblocked: T-3, T-4" in run("wait-for-check", "T-1", "--steps", "Try portrait")
+    assert card("T-2")["waiting_on"] == ["T-1"]
+    assert card("T-3")["accept_waiting"] == card("T-3")["depends"] == ["T-1"]
+    assert "waiting_on" not in card("T-3") and not card("T-3")["blocked_by"]
+    assert json.loads(run("next", "--format", "json"))["next"][0]["id"] == "T-3"
+    assert run("pick", "--blocked", "--claim").startswith("T-3")
+    run("brief", "T-3", "--as", "ui", "--writes", "view")
+    run("edit", "T-4", "--status", "active")
+    run("done", "T-4", "--note", "Printed")
+    run("new", "T", "Layout", "--depends", "T-4")
+    run("edit", "T-5", "--status", "active")
+    before = card("T-3")["claims"]
+    assert before
+    reopened = run("reopen", "T-1", "--note", "Right margin clipped")
+    assert "work at risk from T-1: T-3 (active), T-4 (done), T-5 (active)" in reopened
+    assert card("T-3")["claims"] == before
+    assert card("T-5")["at_risk"] == card("T-4")["at_risk"] == card("T-3")["at_risk"] == ["T-1"]
+    assert "Work at risk from: T-1" in run("show", "T-3", "--format", "markdown")
+    run("brief", "T-3", "--writes", "view", rc=2)
+    run("edit", "T-3", "--status", "active", rc=2)
+    assert not json.loads(run("next", "--format", "json"))["next"]
+    run("wait-for-check", "T-1", "--steps", "Try both sizes")
+    assert "at_risk" not in card("T-3")
+    assert "now unblocked: T-2\n" in run("done", "T-1", "--note", "Looks good", "--met", "all")
+    run("check")
+
+
+def test_mixed_prerequisites_and_withdrawal(run):
+    run("new", "T", "Paper")
+    run("new", "T", "Export", "--depends", "T-1", "T-2", "--accept-waiting", "T-1")
+    assert "unblocked" not in run("wait-for-check", "T-1", "--steps", "Try portrait")
+    run("brief", "T-3", "--writes", "view", rc=2)
+    run("wait-for-check", "T-2", "--steps", "Check paper")
+    assert not json.loads(run("pick", "--claim", "--blocked", "--format", "json"))
+    assert "now unblocked: T-3" in run("done", "T-2", "--note", "Paper fits")
+    run("brief", "T-3", "--writes", "view")
+    assert "work at risk from T-1: T-3" in run("done", "T-1", "--drop", "--note", "Retired")
+    assert not json.loads(run("pick", "--active", "--claim", "--blocked", "--format", "json"))
+    assert "read-only" in run("brief", "T-3", "--writes", "view", rc=2)
+
+
+def test_invalid_exceptions_never_remove_a_dependency_or_weaken_a_cycle(run, tmp_path):
+    run("new", "T", "Bad", "--accept-waiting", "T-1", rc=2)
+    run("new", "T", "Bad", "--depends", "T-1", "--accept-waiting", "T-1", "T-1", rc=2)
+    run("new", "T", "Export", "--depends", "T-1", "--accept-waiting", "T-1")
+    path = tmp_path / "todo/T-2.md"
+    original = path.read_text()
+    for option, value in (("--remove", "depends=T-1"), ("--set", "accept_waiting=1"),
+                          ("--add", "accept_waiting=T-2"), ("--add", "accept_waiting=press:T-1")):
+        run("edit", "T-2", option, value, rc=2)
+        assert path.read_text() == original
+    assert "cycle" in run("edit", "T-1", "--add", "depends=T-2", rc=2)
+    run("wait-for-check", "T-1", "--steps", "Check margins")
+    source = tmp_path / "todo/T-1.md"
+    clean = source.read_text()
+    source.write_text(clean.replace("depends = []", 'depends = ["T-2"]'))
+    assert "cycle" in run("check", rc=1)
+    assert not json.loads(run("pick", "--format", "json"))
+    source.write_text(clean.replace("Check margins", " "))
+    assert not json.loads(run("pick", "--format", "json"))
+    source.write_text(clean)
+    for bad in ('"T-1"', '["T-1", "T-1"]', '["T-9"]', '[1]'):
+        path.write_text(original.replace('accept_waiting = ["T-1"]', "accept_waiting = " + bad))
+        assert "accept_waiting" in run("check", rc=1)
+    path.write_text(original)
+    run("edit", "T-2", "--remove", "accept_waiting=T-1")
+    assert "accept_waiting" not in path.read_text()
+    assert not json.loads(run("pick", "--format", "json"))
+
+
+def test_shared_package_can_be_at_risk_while_card_file_still_says_open(run, tmp_path):
+    run("new", "T", "Export", "--depends", "T-1", "--accept-waiting", "T-1")
+    run("wait-for-check", "T-1", "--steps", "Try portrait")
+    root = tmp_path / "todo"
+    cli.claim(cli.Backlog(root), "T-2", name="layout", writes=["view"])
+    assert "T-2 (claimed)" in run("reopen", "T-1", "--note", "Clipped")
+    backlog = cli.Backlog(root)
+    assert backlog.at_risk(backlog.cards["T-2"]) == ["T-1"]
+    cli.release(backlog, "T-2")
+    assert not backlog.at_risk(backlog.cards["T-2"])
+
+
+def test_batch_keys_resolve_both_halves_of_the_same_edge(run, tmp_path):
+    batch = tmp_path / "plan.toml"
+    batch.write_text('[defaults]\nkind="T"\n[[card]]\nkey="export"\ntitle="Export"\n'
+                     'depends=["print"]\naccept_waiting=["print"]\n[[card]]\nkey="print"\ntitle="Print"\n')
+    run("new", "--from-file", str(batch))
+    card, = json.loads(run("show", "T-2", "--format", "json"))
+    assert card["depends"] == card["accept_waiting"] == ["T-3"]
+    run("check")
