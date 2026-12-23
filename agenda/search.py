@@ -341,6 +341,10 @@ class SearchIndex:
         self.stale_loaded = True
 
     @cached_property
+    def card_rows(self):
+        return {row.record.source: row for row in self.rows if row.kind == "card"}
+
+    @cached_property
     def overlaps(self):
         index = Overlaps()
         for row in self.rows:

@@ -160,6 +160,7 @@ What, why, where to start.
 | `pick` | The card to do now: most urgent, oldest first, not blocked, not taken, a kind an agent may do. `--claim` takes it. `--routine` offers only cards that need no design choice. |
 | `show ID...` | A card in full, with related cards, decisions, annotations and a review summary when available. |
 | `list` | One line per card, with filters (`--kind`, `--status`, `--file`, `--grep`, `--found`, `--decision`, and more). |
+| `batch EXPR` | Propose ready cards that can be worked on together based on known paths. No claims are taken. |
 | `query EXPR` | Search cards, decisions, annotations, reviews and visible mail. Use `--fields` or `--saved` to discover searches. |
 | `new` | Write a card, or many linked cards from one TOML file (`--from-file`). |
 | `wait-for-check` | Record what a person should try and release the card's claims. |
@@ -198,12 +199,19 @@ agenda query 'ready:yes needs:routine sort:-unblocks,priority' --limit 5
 agenda query 'type:card path:src/layout/ -status:done'
 agenda query 'file:src/**/*.toml'
 agenda query 'shares-files:T-15'
+agenda query 'status:open' --groups
+agenda batch 'status:open' --limit 4 --strategy throughput
 agenda query 'ready:yes conflicts:0 unscoped:0 sort:priority,-unblocks'
 agenda query '@revisit'
 agenda query --fields
 agenda query --saved --office studio
 agenda query '@morning' --office studio --format json
 ```
+
+Use `query --groups` to inspect shared paths in the results. `batch` checks
+for conflicts with ongoing work across the project and explains every
+skipped card. Use `--include T-3` to keep a particular card in the batch.
+Neither command changes cards or claims.
 
 Before assigning work, check for shared files across cards and live claims.
 `conflicts:0` rules out known collisions with ongoing work. Add `unscoped:0`

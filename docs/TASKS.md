@@ -284,7 +284,8 @@ is replaced (`agenda edit N-4 --no-pin`). Annotations are never deleted: they ar
 | `next [--show] [--brief]` | Start a session: the last handoff, then the cards marked next, most urgent first (the card itself when there is one; with none marked, the card `pick` would give), then the pinned annotations and those naming the cards. With more than five marked, it says so: the mark means "start here", so keep it on a few and unmark the rest (`edit ID... --no-next`; `pick` still finds them by priority). |
 | `show ID... [--brief]` | A card (or an annotation) in full, its related cards (depends, depended on, relates; both ways), the decision records it names (each with its title, path and what it left open; 3.1) and the annotations naming it; a handoff naming it is one line, its id, date and title, since it names every card of its session and would repeat under each (`show N-<n>` prints it). `--brief` includes the first paragraph, criteria and pending human check. Reviewed cards include a review summary (5.9). |
 | `list [--all \| --status S] [--kind K...] [--max-priority N] [--next] [--file GLOB...] [--relates ID] [--found ID] [--decision ID] [--grep REGEX] [--sort priority\|date\|id]` | One line per card: id (and name, 3), marks (`*` next, `~` active, `w` waiting for a human check, `b` blocked, `x` done, `-` dropped, `>` moved), priority, created, size, title. Default: the cards not closed (open, active and waiting) by priority, then oldest. |
-| `query EXPR [--office NAME] [--limit N]` | [Search records and visible correspondence](#search-fields-and-saved-queries). Use `--fields` or `--saved` for discovery. |
+| `query EXPR [--office NAME] [--limit N] [--groups]` | [Search records and visible correspondence](#search-fields-and-saved-queries). Use `--fields` or `--saved` for discovery. |
+| `batch EXPR [--office NAME] [--limit N] [--strategy priority\|throughput] [--include ID]... [--exclude ID]...` | [Propose file-compatible cards](#search-fields-and-saved-queries) without changing cards or claims. |
 | `new KIND TITLE [--name NAME] [--priority N] [--size S] [--needs routine\|design] [--description TEXT] [--accept TEXT]... [--depends ID...] [--accept-waiting ID...] [--relates ID...] [--found ID...\|none] [--decisions ID,...] [--files PATH...] [--note TEXT] [--next] [--date D] [--dry-run]` | A card with the next free id of the kind in the repository (5.6), and the card whose work found it (3). |
 | `new --from-file FILE [--dry-run]` | Many cards from a TOML file, linked by keys local to the file (5.1); `-` reads stdin. Checks the whole file first and writes nothing on any problem; prints each key with its new id. |
 | `wait-for-check ID --steps TEXT` | Record the steps and expected result, clear the next marker and release all claims (5.4). |
@@ -517,6 +518,38 @@ zero. Use `-has:overlaps` to find these cards. Presence on either
 detect work outside the declarations and tracked
 branches or guarantee that two changes will work together. The `file` and
 `path` fields still search the card's own list.
+
+**Shared files.** Run `agenda query 'type:card status:open' --groups`. Add `--format json` for
+`groups`, `isolated`, `incomplete` and `unavailable`. Only matching cards
+participate, after any query limit. Each group connects cards within
+one project. If A shares a folder with B and B shares a file with C,
+all three appear together. Only the listed pairs have known collisions.
+The path pairs use normalized, case-folded names. An incomplete card can
+still have known links, but never counts as isolated. Isolation here
+says nothing about work outside the results.
+
+**Parallel batches.** `agenda batch 'status:open' --limit 4` proposes
+up to four cards without taking claims. Use `--office studio` to include
+connected projects, `--format json` for a script, or an alias such as
+`@morning` for the expression. Only matching cards compete for places.
+Readiness, complete paths and the absence of known conflicts are required.
+An ongoing card with incomplete paths rules out its whole project. Both
+checks include active and claimed work **outside** the search. Unavailable
+projects are reported separately. Declared paths cannot guarantee
+independence, and work outside Agenda is invisible.
+
+- By default take cards greedily in priority order (lowest number first,
+  then qualified label). An explicit `sort:` replaces that ranking. Omit
+  `--limit` for no cap. The cap applies to selections, not candidates.
+- `--strategy throughput` prefers more cards, using that same ranking
+  to break ties. It starts with the greedy batch, then explores up to
+  10,000 include/exclude states. A maximum applies to known, eligible
+  candidates under the limit and fixed choices. JSON `optimal` is true
+  if proven and null for greedy selection or an unproven result.
+- Repeat `--include T-3` to fix local choices or `--exclude press:T-7`
+  to skip a card. No fixed choice can bypass eligibility. Incompatible
+  requirements produce an empty batch with reasons and exit code 2.
+  Each omitted candidate has an explanation in `excluded`.
 
 **Fields by result type.** Use `type:card`, `type:decision`, `type:annotation`,
 `type:review`, `type:request`, `type:message` or `type:thread`. Ask for

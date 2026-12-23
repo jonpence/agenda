@@ -5,6 +5,7 @@ import sys
 from . import cli, mail
 from .conversations import Conversations
 from .overlap import COVERAGE_NOTE
+from .planning import Plan
 from .query import FIELDS, Query, QueryError
 from .reader import Reader, SourceUnavailable
 from .references import Resolver, SECTION_PREFIX
@@ -53,7 +54,19 @@ def _result(hit):
                 field=hit.field, snippet=hit.snippet, sort_label=hit.sort_label, sort_values=dict(hit.sort_values))
 
 
-def _results(index, query, limit):
+def _report(report):
+    if cli.FMT == "json":
+        cli.print_json(asdict(report))
+        return
+    for title, detail in report.lines():
+        if cli.FMT == "markdown":
+            print("- **" + cli._md_cell(_line(title)) + "**  " + cli._md_cell(_line(detail)))
+        else:
+            print(cli.P(_line(title), "bold") + "  " + _line(detail))
+
+
+def _results(index, query, args):
+    limit = args.limit
     if query.literal is not None and query.literal.lower().startswith(SECTION_PREFIX):
         hits, error = index.section_hits(query.literal)
         if not hits:
@@ -62,6 +75,21 @@ def _results(index, query, limit):
         hits = index.run(query)
         if not hits and query.direct and query.literal.lower().startswith(mail.MESSAGE_PREFIX):
             raise QueryError("Message link unavailable. Check the link and the selected mailbox.")
+    if args.cmd == "batch":
+        plan = Plan(index, hits)
+        labels = {name.casefold(): name for name in plan.cards}
+        local = index.resolver.projects[index.resolver.local]
+        labels.update({card.id.casefold(): name for name, card in plan.cards.items() if card.project == local})
+
+        def resolve(names):
+            return [labels.get(name.casefold(), name) for name in names]
+
+        report = plan.batch(limit=limit, strategy=args.strategy, ordered=bool(query.sort),
+                            include=resolve(args.include), exclude=resolve(args.exclude))
+        _report(report)
+        return 2 if report.errors else 0
+    if args.groups:
+        return _report(Plan(index, hits[:limit]).groups())
     missing = set(index.unavailable)
     if any(t.key == "heading" for t in query.terms) and any("heading" in row.unknown for row in index.rows):
         missing.add("decision headings")
@@ -99,6 +127,8 @@ def _results(index, query, limit):
 def _run(args):
     if args.limit is not None and (args.limit < 1 or args.fields or args.saved):
         raise QueryError("Use --limit with a query and a positive number.")
+    if args.groups and (args.fields or args.saved):
+        raise QueryError("Use --groups with a search expression.")
     if args.fields:
         return _fields()
 
@@ -128,11 +158,11 @@ def _run(args):
     index = SearchIndex(resolver, conversations if conversations is not None else Conversations())
     if conversations is None:
         index.unavailable.add("mail")
-    _results(index, query, args.limit)
+    return _results(index, query, args)
 
 
 def run(args):
     try:
-        _run(args)
+        return _run(args)
     except (QueryError, SourceUnavailable) as exc:
         raise cli.TodoError(str(exc)) from exc

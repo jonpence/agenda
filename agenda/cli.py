@@ -79,6 +79,7 @@ Task cards for a repository: one Markdown file per card, sorted, picked, linked 
     {n} review ID            review rounds, findings, rechecks and revision coverage
     {n} list [filters]       one line per card (default: the open ones), by priority, then oldest first
     {n} query EXPR           search visible records with fields or a saved @name, optionally across an office
+    {n} batch EXPR           propose a file-compatible set of ready cards without claiming them
     {n} new KIND TITLE       a new card with the next free id of that kind (--from-file: many, linked by keys)
     {n} wait-for-check ID --steps TEXT  release claims and record what a person should try
     {n} reopen ID --note TEXT  return a failed human check to the work queue
@@ -4300,15 +4301,17 @@ def build(prog=None):
                                       epilog=epilog, formatter_class=HelpFormatter)
         p.add_argument("--dir", metavar="PATH", default=argparse.SUPPRESS if group else None,
                        help="the backlog folder (default: found as below)")
-        if not group and name in ("show", "list", "pick", "brief", "check", "query"):
+        if not group and name in ("show", "list", "pick", "brief", "check", "query", "batch"):
             p.add_argument("--office", metavar="NAME", help="resolve cards in a connected private office")
         if not group and name == "list":
             p.add_argument("--project", metavar="ALIAS", help="read this project's backlog with --office")
-        if group or name in ("pick", "next", "show", "list", "notes", "decisions", "stale", "review", "query"):
+        if group or name in ("pick", "next", "show", "list", "notes", "decisions", "stale", "review", "query", "batch"):
             p.add_argument("--color", choices=COLORS, default=None,
                            help="colour: auto (the default: only on a terminal, unless NO_COLOR is set), always, "
                                 f"never; ${color_env} sets the default")
-            detail = "ordered results and unavailable sources" if name == "query" else "each card's fields, body and path"
+            detail = "each card's fields, body and path"
+            if name in ("query", "batch"):
+                detail = "ordered results and unavailable sources"
             p.add_argument("--format", choices=FORMATS, default=None,
                            help="table (the default), wide (titles never clipped), markdown (to paste), json (for "
                                 f"scripts: {detail}); ${format_env} sets the default")
@@ -4330,7 +4333,19 @@ def build(prog=None):
     mode.add_argument("--fields", action="store_true", help="list fields, types and sorting support without a backlog")
     mode.add_argument("--saved", action="store_true", help="list saved searches for this participant and mailbox")
     p.add_argument("--limit", type=int, metavar="N", help="return the first N matches after sorting")
+    p.add_argument("--groups", action="store_true", help="inspect connected groups of matching cards and shared paths")
     p.set_defaults(func=cmd_query)
+
+    p = sub_parser("batch", "propose file-compatible cards without claiming work",
+                   "Propose ready cards in priority order or the query's explicit sort order. "
+                   "Check ongoing work outside the results. Declared paths cannot guarantee independence.")
+    p.add_argument("expression", metavar="QUERY", help="a search expression or @name")
+    p.add_argument("--limit", type=int, metavar="N", help="maximum cards in the proposal")
+    p.add_argument("--strategy", choices=("priority", "throughput"), default="priority",
+                   help="ranked greedy selection or maximize count within 10,000 search states")
+    p.add_argument("--include", action="append", default=[], metavar="ID", help="require a matching card (repeatable)")
+    p.add_argument("--exclude", action="append", default=[], metavar="ID", help="skip a card (repeatable)")
+    p.set_defaults(func=cmd_query, groups=False, fields=False, saved=False)
 
     p = sub_parser("pick", "the card to do now: highest priority, oldest first, not blocked, an agent's kind",
                    "Print the card to work on now: the open card with the most urgent priority (1 first), oldest first "
@@ -4643,7 +4658,7 @@ def main(argv=None, prog=None):
     prog = prog or HOST.prog
     ap = build(prog)
     argv = list(sys.argv[1:] if argv is None else argv)
-    if argv[:1] == ["query"]:
+    if argv[:1] in (["query"], ["batch"]):
         # argparse treats -has:size as -h with an attached argument. Make
         # only negative field expressions positional, leaving -- untouched.
         for i, arg in enumerate(argv[1:], 1):
