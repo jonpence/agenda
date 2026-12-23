@@ -4117,8 +4117,8 @@ def build(prog=None):
 
     p = sub_parser("query", "search cards, decisions, reviews and visible mail",
                    'Run a reader search without a window. Quote the expression as one argument, for example '
-                   '"ready:yes sort:-unblocks,priority" or "@morning". For a leading minus put options first '
-                   'and use -- before the expression.')
+                   '"ready:yes sort:-unblocks,priority", "-has:size" or "@morning". Use -- before literal '
+                   'text beginning with a minus.')
     mode = p.add_mutually_exclusive_group(required=True)
     mode.add_argument("expression", nargs="?", metavar="QUERY", help="literal text, a field expression or @name")
     mode.add_argument("--fields", action="store_true", help="list fields, types and sorting support without a backlog")
@@ -4430,6 +4430,17 @@ def utf8_stdout():
 def main(argv=None, prog=None):
     prog = prog or HOST.prog
     ap = build(prog)
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv[:1] == ["query"]:
+        # argparse treats -has:size as -h with an attached argument. Make
+        # only negative field expressions positional, leaving -- untouched.
+        for i, arg in enumerate(argv[1:], 1):
+            if arg == "--":
+                break
+            if re.match(r"-[a-zA-Z][\w-]*:", arg):
+                argv[i] = "query: " + arg
+            elif arg.startswith("-h") and arg != "-h":
+                ap.error(f"unknown query option {arg!r}, use -- before literal text")
     a = ap.parse_args(argv)
     _STDIN.clear()
     utf8_stdout()

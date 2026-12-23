@@ -359,12 +359,15 @@ sends mail, marks a message seen, takes a claim or saves a definition.
 ```sh
 agenda query 'ready:yes sort:-unblocks,priority' --limit 5
 agenda query '@morning' --office studio --format json
+agenda query '-has:size' --limit 5
 agenda query --format wide -- '-status:done'
 agenda query --saved --office studio
 agenda query --fields --format json
 ```
 
-Put options first and use `--` before an expression beginning with a minus.
+Negative fields work first. `agenda query '-has:size'`, `agenda query -- '-has:size'`
+and `agenda query 'query: -has:size'` are equivalent. Put options before `--`
+when searching for plain text that starts with a minus.
 Use `literal:` to search for a leading `@` as text. A saved name must stand
 alone. Use `--fields` anywhere to list
 field descriptions, formats, applicable result types and sorting support.

@@ -2,6 +2,8 @@
 import json
 import sys
 
+import pytest
+
 from agenda import cli
 from agenda.query import FIELDS
 from agenda.reader import Reader
@@ -119,3 +121,25 @@ def test_query_errors_and_leading_minus(organization, capsys, monkeypatch):
         assert not out and problem in err
     assert cli.main(["query", "--format", "json", "--", "-status:done"]) == 0
     assert json.loads(capsys.readouterr().out)["total"] == 1
+
+
+def test_negative_first_term_and_real_options(organization, capsys, monkeypatch):
+    monkeypatch.chdir(organization["compiler"])
+    for expression in ("-has:size", "-status:done", "-has:size status:open"):
+        for fmt in ("table", "json"):
+            options = ["--format", fmt, "--limit", "1"]
+            outputs = []
+            for args in ([expression, *options], [*options, "--", expression], [*options, "query: " + expression]):
+                assert cli.main(["query", *args]) == 0
+                outputs.append(capsys.readouterr().out)
+            assert "T-1" in outputs[0] and len(set(outputs)) == 1
+    for term in ("-has:", "-has:missing", "-statuz:open"):
+        assert cli.main(["query", term]) == 2
+        assert capsys.readouterr().err
+    for option in ("-h", "--help", "-hello", "--missing"):
+        with pytest.raises(SystemExit) as exc:
+            cli.main(["query", option])
+        assert exc.value.code == (0 if option in ("-h", "--help") else 2)
+        capsys.readouterr()
+    assert cli.main(["query", "--", "-hello"]) == 0
+    assert "0 matches" in capsys.readouterr().out
