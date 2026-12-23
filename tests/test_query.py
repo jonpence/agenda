@@ -120,6 +120,27 @@ def test_negative_text_includes_empty_applicable_sections_only(organization, rea
     assert [row["id"] for row in run("query", "@pending")["results"]] == ["T-1", "T-3", "T-4"]
 
 
+def test_file_separators_are_local_to_exact_path_matching(organization, reader_command):
+    run = reader_command
+    run("new", "T", "Layout", "--files", "src/new page/proof.py", output=False)
+    run("new", "T", "Other", "--files", "src/new page/proof.py.old", output=False)
+    run("review", "T-1", "round", "--who", "reader", "--event", "first", "--body", "Review",
+        "--base", "HEAD", "--head", "HEAD", "--scope", "Layout", "--checks", "Print", "--omitted", "Screen")
+    run("review", "T-1", "finding", "--who", "reader", "--event", "spacing", "--body", "Margin",
+        "--round", "first", "--severity", "high", "--file", "src/new page/proof.py", "--line", "2", "--expected", "Gap")
+    index = snapshot(organization)
+    needle = r'file:"src\new page\proof.py"'
+    for query in (needle, r'file:"src\new page/PROOF.py"', 'file:"src/new page/proof.py"'):
+        assert {h.source.id for h in index.find(query)} == {"T-2", "spacing"}
+    assert [h.source.id for h in index.find("type:card -" + needle)] == ["T-3"]
+    assert not index.find('file:"new page/proof.py"')
+    assert Query("literal: " + needle).literal == needle
+    assert not Query(r"title:src\layout").terms[0].test("src/layout")
+    assert Query("file:src/layout").terms[0].test(r"src\layout")
+    SavedSearches(index.resolver).change("proof", query=needle)
+    assert {h["id"] for h in run("query", "@proof")["results"]} == {"T-2", "spacing"}
+
+
 def test_review_fix_is_unresolved_until_verified(organization, reader_command):
     def event(kind, ident, *args):
         reader_command("review", "T-1", kind, "--who", "reviewer", "--event", ident, "--body", "Report", *args)

@@ -419,7 +419,9 @@ a field, or `literal: press:T-7` to find mentions outside that scope.
 In a larger expression use `id:press:T-7 status:open`.
 
 **Values.** Text fields match part of the text. Other fields match a
-whole value, ignoring case. A revision accepts a commit prefix. Use
+whole value, ignoring case. In exact `file:` filters on cards and reviews,
+both slash directions work, including in quoted paths with spaces.
+A revision accepts a commit prefix. Use
 `yes` or `no` for flags. For dates, counts and durations use `<`, `<=`,
 `>`, `>=`, equality or an inclusive range such as
 `created:2026-05-01..2026-05-31`. Dates use UTC. Durations take a whole

@@ -205,6 +205,11 @@ def term(token):
     elif fmt == "revision":
         def test(v):
             return v.casefold().startswith(folded)
+    elif key == "file":
+        path = folded.replace("\\", "/")
+
+        def test(v):
+            return v.casefold().replace("\\", "/") == path
     else:
         def test(v):
             return str(v).casefold() == folded
