@@ -211,7 +211,18 @@ agenda query --saved --office studio
 agenda query '@morning' --office studio --format json
 ```
 
-Both commands now expand saved names inside a query. A name on its own
+For a briefing, ask several questions in one command. Agenda loads the
+workspace once and returns each answer under the name you chose. Here
+`ready.results` and `mail.results` each contain up to five matches.
+
+```sh
+agenda query --ask ready '@unblock' --ask mail '@unanswered' --limit 5 --format json
+```
+
+Add `--office studio` to search across connected projects. Omit
+`--format json` for a separate table under each name.
+
+`query` and `batch` expand saved names inside a query. A name on its own
 keeps its ordering. When combining searches, set the order with one outer
 `sort:`. Existing saved searches keep their meaning. If a script searches
 for text containing a whole `@name`, use `agenda query 'literal: Check @checks'`

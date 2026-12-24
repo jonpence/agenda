@@ -4330,6 +4330,8 @@ def build(prog=None):
                    'text beginning with a minus.')
     mode = p.add_mutually_exclusive_group(required=True)
     mode.add_argument("expression", nargs="?", metavar="QUERY", help="literal text, fields or saved searches, e.g. (@checks OR @findings) age:>1w")
+    mode.add_argument("--ask", nargs=2, action="append", metavar=("NAME", "QUERY"),
+                      help="run named queries together (repeatable). --limit applies to each answer.")
     mode.add_argument("--fields", action="store_true", help="list fields, types and sorting support without a backlog")
     mode.add_argument("--saved", action="store_true", help="list saved searches for this participant and mailbox")
     p.add_argument("--limit", type=int, metavar="N", help="return the first N matches after sorting")

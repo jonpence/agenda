@@ -352,7 +352,7 @@ non-ASCII character is already a `?` when it arrives.
 
 ### Search fields and saved queries
 
-Run `agenda query` with one quoted expression or saved name. Use `--dir` to
+Run `agenda query` with a quoted expression, saved name or several named queries. Use `--dir` to
 choose a backlog and `--office NAME` to include connected projects. Mail
 visibility and saved names follow the launching participant. A search never
 sends mail, marks a message seen, takes a claim or saves a definition.
@@ -395,6 +395,34 @@ Use `--fields` anywhere to list
 field descriptions, formats, applicable result types and sorting support.
 Its JSON maps field names to metadata including allowed choices.
 `--saved` maps names without the leading `@` to their expressions in JSON.
+
+**Ask several questions.** Repeat `--ask NAME QUERY` to share one search
+index across the answers. For example, this command shows work that is
+ready, requests that need a reply and review findings.
+
+```sh
+agenda query --office studio --ask ready '@unblock' --ask inbox '@reply' --ask review '@findings' --limit 5
+```
+
+The names label the answers for this invocation only. Use an ASCII letter
+first, then letters, digits, dashes or underscores, up to 48 characters
+total. Names must be unique even when case differs. Quote each expression
+as a single argument. Use `literal:` for text that resembles an option.
+Choose either `--ask` or a single positional expression. Use `--fields`,
+`--saved` and `--groups` separately.
+
+All answers use the same participant, loaded records, saved definitions
+and reference time for age filters. Each query keeps its own sorting,
+match count and coverage. Agenda applies `--limit` to each answer and
+`--show` to every returned row. The next invocation reads fresh data.
+
+Table, wide and Markdown output label the sections in request order.
+Diagnostics on standard error include the corresponding name. With
+`--format json`, the result is an object keyed by the exact names you
+supplied, even for a single `--ask`. Each value has the usual single-query
+shape. For example, `inbox.total` gives the count before limiting and
+`inbox.unavailable` lists missing sources. If any query fails, Agenda
+exits with code 2 and prints no partial report.
 
 **Choose columns.** `--show` replaces the sort caption with the fields listed
 in order, leaving the ordering and limit alone. See the show column in

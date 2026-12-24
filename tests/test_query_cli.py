@@ -127,7 +127,12 @@ def test_private_opening_and_visible_thread_have_distinct_identities(reader_comm
     all_mail = query("type:message OR type:thread OR type:request")
     assert all_mail["total"] == 4
     assert hidden not in repr(all_mail) and "Private draft" not in repr(all_mail)
-    assert query("Private draft")["total"] == 0
+    report = run("query", "--ask", "reply", "@reply", "--ask", "letters", "type:message OR type:thread OR type:request",
+                 "--ask", "private", "Private draft", *args, at="editor")
+    assert report == dict(reply=mail, letters=all_mail, private=query("Private draft"))
+    assert query("Private draft")["total"] == 0 and hidden not in repr(report)
+    assert run("query", "--ask", "private", "Private draft", *args, at="library")["private"]["total"] > 0
+    assert run("query", "--ask", "private", "Private draft", *args, at="editor")["private"]["total"] == 0
     assert {r["label"] for r in query("type:card")["results"]} == {f"{p}:T-1" for p in ("compiler", "editor", "library")}
     assert records(organization) == before
 
@@ -142,6 +147,8 @@ def test_missing_markdown_is_disclosed_only_for_heading_search(organization, rea
     reader_command("mail", "init")
     assert reader_command("query", "heading:Linen")["unavailable"] == ["decision headings"]
     assert reader_command("query", "body:Linen")["unavailable"] == []
+    report = reader_command("query", "--ask", "sections", "heading:Linen", "--ask", "text", "body:Linen")
+    assert report["sections"]["unavailable"] == ["decision headings"] and not report["text"]["unavailable"]
 
 
 def test_query_errors_and_leading_minus(organization, capsys, monkeypatch):
@@ -289,3 +296,78 @@ def test_show_rejects_invalid_fields_and_modes(capsys):
     for names in ("", ",", "size,Size", "size,", "not-a-field", "shares-files", "body"):
         assert cli.main(["query", "fold", "--show", names]) == 2
         assert "show" in capsys.readouterr().err
+
+
+def test_named_queries_share_one_snapshot_and_match_individual_results(reader_command, organization, monkeypatch):
+    from agenda import query_cli
+
+    run = reader_command
+    run("new", "T", "Print preview", "--priority", "1", "--files", "paper", output=False)
+    opts = ("--limit", "1", "--show", "priority,overlaps")
+    pairs = {"Ready": "@unblock sort:priority", "no_size": "-has:size", "busy": "conflicts:0",
+             "check-1": "@checks", "literal": "literal: Print preview"}
+    expected = {name: run("query", expr, *opts) for name, expr in pairs.items()}
+    command = [s for name, expr in pairs.items() for s in ("--ask", name, expr)]
+    times = []
+    calls = []
+
+    def count(checks, owner, attr):
+        original = getattr(owner, attr)
+
+        def wrapped(*args, **kwargs):
+            calls.append(attr)
+            if attr == "run":
+                times.append(args[2])
+            return original(*args, **kwargs)
+
+        checks.setattr(owner, attr, wrapped)
+
+    before = records(organization)
+    with monkeypatch.context() as checks:
+        protect(checks)
+        count(checks, query_cli, "Reader")
+        count(checks, Reader, "threads")
+        count(checks, SavedSearches, "definitions")
+        count(checks, query_cli.SearchIndex, "run")
+        count(checks, query_cli, "SearchIndex")
+        report = run("query", *command, *opts)
+    assert list(report) == list(expected) and report == expected
+    assert report["Ready"]["total"] == 2 and len(report["Ready"]["results"]) == 1
+    assert "coverage" in report["busy"] and "coverage" not in report["check-1"]
+    assert calls == ["Reader", "threads", "definitions", "SearchIndex", *(["run"] * len(pairs))]
+    assert len(set(times)) == 1 and times[0] is not None
+    assert records(organization) == before
+    run("edit", "T-2", "--title", "Corrected proof", output=False)
+    fresh = run("query", *command, *opts)
+    assert fresh["literal"]["total"] == 0
+    assert fresh["Ready"]["results"][0]["title"] == "Corrected proof"
+
+
+def test_named_queries_label_each_section_and_its_warnings(organization, capsys, monkeypatch):
+    monkeypatch.chdir(organization["compiler"])
+    for fmt in ("table", "wide", "markdown"):
+        assert cli.main(["query", "--format", fmt, "--ask", "First", "T-1", "--ask", "Second", "conflicts:0"]) == 0
+        out, err = capsys.readouterr()
+        prefix = "## " if fmt == "markdown" else ""
+        assert out.index(prefix + "First") < out.index("1 match") < out.index(prefix + "Second") < out.index("0 matches")
+        assert err.index("[First]") < err.index("Unavailable") < err.index("[Second]") < err.index("Coverage")
+        assert "Coverage" not in out and "Unavailable" not in out
+
+
+def test_named_queries_reject_invalid_requests_without_partial_reports(organization, capsys, monkeypatch):
+    monkeypatch.chdir(organization["compiler"])
+    command = ["query", "--ask", "one", "conflicts:0"]
+    for fmt in ("json", "table", "markdown"):
+        for args, problem in [
+            (["--ask", "One", "T-1"], "Duplicate"), (["--ask", "two words", "T-1"], "--ask"),
+            (["--ask", "a" * 49, "T-1"], "--ask"), (["--ask", "two", "  "], "--ask two"),
+            (["--ask", "two", "@missing"], "--ask two"), (["--ask", "two", "shares-files:T-404"], "--ask two"),
+            (["--ask", "two", "waiting:us"], "--ask two"), (["--groups"], "--groups"),
+        ]:
+            assert cli.main([*command, "--format", fmt, *args]) == 2
+            out, err = capsys.readouterr()
+            assert not out and problem in err and "Coverage" not in err
+    for mode in ("T-1", "--fields", "--saved", "--ask"):
+        with pytest.raises(SystemExit) as exc:
+            cli.main([*command, mode])
+        assert exc.value.code == 2 and not capsys.readouterr().out

@@ -1,5 +1,5 @@
 """Run the reader's search engine without importing the desktop interface."""
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 import sys
 
@@ -7,10 +7,10 @@ from . import cli, mail
 from .conversations import Conversations
 from .overlap import COVERAGE_NOTE
 from .planning import Plan
-from .query import FIELDS, QueryError
+from .query import ALIAS, FIELDS, QueryError
 from .reader import Reader, SourceUnavailable
 from .references import Resolver, SECTION_PREFIX
-from .saved_searches import SavedSearches, resolve
+from .saved_searches import SavedSearches, query_resolver, resolve
 from .search import SearchIndex, compares_files
 
 
@@ -112,9 +112,7 @@ def _report(report):
             print(cli.P(_line(title), "bold") + "  " + _line(detail))
 
 
-def _results(index, query, args, show):
-    now = datetime.now(UTC)
-    limit = args.limit
+def _hits(index, query, now):
     if query.literal is not None and query.literal.lower().startswith(SECTION_PREFIX):
         hits, error = index.section_hits(query.literal)
         if not hits:
@@ -123,6 +121,13 @@ def _results(index, query, args, show):
         hits = index.run(query, now)
         if not hits and query.direct and query.literal.lower().startswith(mail.MESSAGE_PREFIX):
             raise QueryError("Message link unavailable. Check the link and the selected mailbox.")
+    return hits
+
+
+def _results(index, query, args, show):
+    now = datetime.now(UTC)
+    hits = _hits(index, query, now)
+    limit = args.limit
     if args.cmd == "batch":
         plan = Plan(index, hits)
         labels = {name.casefold(): name for name in plan.cards}
@@ -138,6 +143,29 @@ def _results(index, query, args, show):
         return 2 if report.errors else 0
     if args.groups:
         return _report(Plan(index, hits[:limit]).groups())
+    answer = _answer(index, query, hits, limit, show, now)
+    if cli.FMT == "json":
+        cli.print_json(answer.json())
+    else:
+        _print_answer(answer, show)
+
+
+@dataclass
+class _Answer:
+    total: int
+    results: list
+    missing: list
+    coverage: tuple
+    sort: list
+
+    def json(self):
+        data = dict(total=self.total, results=self.results, unavailable=self.missing)
+        if self.coverage:
+            data["coverage"] = [asdict(row) for row in self.coverage]
+        return data
+
+
+def _answer(index, query, hits, limit, show, now):
     missing = set(index.unavailable)
     if any(t.key == "heading" for t in query.terms) and any("heading" in row.unknown for row in index.rows):
         missing.add("decision headings")
@@ -150,21 +178,21 @@ def _results(index, query, args, show):
             row = rows[hit.source.record, result["type"], result["id"]]
             result["fields"] = {key: _value(row, key, now) for key in show}
     coverage = index.coverage if compares_files(query) else ()
-    if cli.FMT == "json":
-        data = dict(total=len(hits), results=results, unavailable=sorted(missing))
-        if coverage:
-            data["coverage"] = [asdict(row) for row in coverage]
-        cli.print_json(data)
-        return
+    sort = [key for key in query.sort if key.lstrip("-") not in ("relevance", "unseen")]
+    return _Answer(len(hits), results, sorted(missing), coverage, sort)
+
+
+def _print_answer(answer, show):
+    results, coverage = answer.results, answer.coverage
     # Diagnostics stay off stdout so existing tables and pipelines keep their shape.
     for row in coverage:
         print(f"Coverage  {_line(row.project)}  {row.summary(' / ')}", file=sys.stderr)
     if coverage:
         print(COVERAGE_NOTE, file=sys.stderr)
-    if missing:
-        print("Unavailable: " + _line(", ".join(sorted(missing))), file=sys.stderr)
+    if answer.missing:
+        print("Unavailable: " + _line(", ".join(answer.missing)), file=sys.stderr)
     if results:
-        sort = [key for key in query.sort if key.lstrip("-") not in ("relevance", "unseen")]
+        sort = answer.sort
         headings = ["type", "record", *(show or ([", ".join(sort)] if sort else [])), "title"]
         rows = []
         for row in results:
@@ -174,13 +202,57 @@ def _results(index, query, args, show):
             cells = [_display(row["fields"][key]) for key in show] if show else ([row["sort_label"]] if sort else [])
             rows.append([row["type"], label, *cells, row["title"]])
         _table(headings, rows)
-    if len(results) < len(hits):
-        print(f"{len(results)} of {len(hits)} matches")
+    if len(results) < answer.total:
+        print(f"{len(results)} of {answer.total} matches")
     else:
-        print("1 match" if len(hits) == 1 else f"{len(hits)} matches")
+        print("1 match" if answer.total == 1 else f"{answer.total} matches")
+
+
+def _named_queries(pairs, resolver):
+    queries = {}
+    seen = set()
+    compile_query = query_resolver(resolver)
+    for name, text in pairs:
+        if not ALIAS.fullmatch("@" + name):
+            raise QueryError("Use a letter followed by up to 47 letters, digits, underscores or dashes for --ask names.")
+        if name.lower() in seen:
+            raise QueryError(f"Duplicate --ask name {name!r}.")
+        seen.add(name.lower())
+        text = text.strip()
+        if not text:
+            raise QueryError(f"Enter a query for --ask {name}.")
+        try:
+            queries[name] = compile_query(text)
+        except QueryError as exc:
+            raise QueryError(f"--ask {name}: {exc}") from None
+    return queries
+
+
+def _named_results(index, queries, args, show):
+    # Finish every search before writing anything so a later error cannot leave a partial report.
+    now = datetime.now(UTC)
+    answers = {}
+    for name, query in queries.items():
+        try:
+            hits = _hits(index, query, now)
+            answers[name] = _answer(index, query, hits, args.limit, show, now)
+        except QueryError as exc:
+            raise QueryError(f"--ask {name}: {exc}") from None
+    if cli.FMT == "json":
+        return cli.print_json({name: answer.json() for name, answer in answers.items()})
+    for i, (name, answer) in enumerate(answers.items()):
+        if i:
+            print()
+        print(f"## {name}\n" if cli.FMT == "markdown" else cli.P(name, "bold"))
+        if answer.coverage or answer.missing:
+            print(f"[{name}]", file=sys.stderr)
+        _print_answer(answer, show)
 
 
 def _run(args):
+    pairs = getattr(args, "ask", None)
+    if pairs and args.groups:
+        raise QueryError("Use --groups with a single query, without --ask.")
     show = _show(args)
     if args.limit is not None and (args.limit < 1 or args.fields or args.saved):
         raise QueryError("Use --limit with a query and a positive number.")
@@ -204,12 +276,17 @@ def _run(args):
         else:
             _table(("alias", "expression"), (("@" + k, v) for k, v in saved.items()))
         return
-    if not expression:
+    if pairs:
+        queries = _named_queries(pairs, resolver)
+    elif expression:
+        query = resolve(expression, resolver)
+    else:
         raise QueryError("Enter a query or choose --fields or --saved.")
-    query = resolve(expression, resolver)
     index = SearchIndex(resolver, conversations if conversations is not None else Conversations())
     if conversations is None:
         index.unavailable.add("mail")
+    if pairs:
+        return _named_results(index, queries, args, show)
     return _results(index, query, args, show)
 
 

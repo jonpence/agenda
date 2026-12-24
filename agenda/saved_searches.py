@@ -122,15 +122,27 @@ class Definitions:
         return self
 
 
+def query_resolver(resolver):
+    """Read saved definitions once for this participant, only if a query needs them."""
+    definitions = None
+
+    def compile_query(text):
+        nonlocal definitions
+        text = text.strip()
+        if not references(text):
+            return Query(text, resolver.search_projects)
+        if definitions is None:
+            definitions = SavedSearches(resolver).definitions()
+        # A saved name inherits its definition's sort order only when used alone.
+        if ALIAS.fullmatch(text) and (text.lower() != "@selection" or "selection" in definitions.items):
+            return definitions.named(text[1:].lower())[0]
+        return definitions.compile(text)[0]
+
+    return compile_query
+
+
 def resolve(text, resolver):
-    """Only a name on its own inherits its definition's sort order."""
-    text = text.strip()
-    if not references(text):
-        return Query(text, resolver.search_projects)
-    definitions = SavedSearches(resolver).definitions()
-    if ALIAS.fullmatch(text) and (text.lower() != "@selection" or "selection" in definitions.items):
-        return definitions.named(text[1:].lower())[0]
-    return definitions.compile(text)[0]
+    return query_resolver(resolver)(text)
 
 
 class SavedSearches:
