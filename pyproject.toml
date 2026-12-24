@@ -22,6 +22,10 @@ agenda = "agenda.cli:run"
 
 [tool.setuptools]
 packages = ["agenda"]
+include-package-data = false
+
+[tool.setuptools.package-data]
+agenda = ["skills/agenda/SKILL.md", "skills/agenda/references/*.md"]
 
 [tool.setuptools.dynamic]
 version = {attr = "agenda.__version__"}

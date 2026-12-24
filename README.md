@@ -47,6 +47,14 @@ This checkout reports `0.11.0`. It includes the optional [Post Office](#cross-pr
 Upgrading from 0.8.0 keeps existing standalone mail, counters and claims in place.
 No state migration is needed for that upgrade. Joining an office is a separate step.
 
+### Optional agent skill
+
+Run `agenda skill path` to locate the [bundled skill](agenda/skills/agenda/SKILL.md).
+Point an agent at the `SKILL.md` in that directory. It links to short guides
+for cards, reviews and Post Office notices. If your agent expects a copy,
+keep the entire directory together and refresh the copy when upgrading Agenda.
+The command works outside a repository and leaves agent settings alone.
+
 ### Upgrade an existing Git backlog
 
 The following steps apply to backlogs still using the older per-user counters and claims.

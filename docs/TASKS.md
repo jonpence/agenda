@@ -299,6 +299,7 @@ is replaced (`agenda edit N-4 --no-pin`). Annotations are never deleted: they ar
 | `brief ID [--writes PATH...] [--branch NAME --base NAME \| --no-branch] [--read REF...] [--as NAME] [--who NAME] [--no-record]` / `brief ID --finish [NAME...]` | The card as the prompt for an agent you start: its write set, what to read, the card, the agent brief (5.3). With `--writes` it records a claim and the card becomes active; it warns when write sets overlap, and `--finish` ends claims (5.4). |
 | `notes [ID] [--full]` | The annotations, pinned first, or those naming a card. |
 | `decisions [--open]` | Every decision record: id, how many open cards name it, title, path, what it left open; `--open` only what is still open, less the lines since settled (5.5). |
+| `skill path` | Print the directory of the [bundled agent skill](../agenda/skills/agenda/SKILL.md) for this CLI installation. The command needs no backlog and changes no settings. |
 | `office` | Connect projects to an optional local Post Office (5.10). |
 | `office next NAME [--project ALIAS] [--all]` | [Find the next turn across projects](#whose-turn-is-it). |
 | `mail` | Send and answer requests in a local mailbox shared across worktrees (5.8). |
