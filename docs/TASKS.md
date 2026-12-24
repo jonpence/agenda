@@ -12,16 +12,41 @@ Use the [command reference](#5-commands) for syntax and the
 | Verify what was reviewed | [Review history](#59-review-history), [revision comparisons](#comparing-revisions) |
 | Bring existing work into Agenda | [Import](#6-importing-a-markdown-backlog), [finding a backlog](#7-finding-the-backlog), [embedding](#8-inside-another-program) |
 
-## 1. A session: start with next; a handoff when the user asks
+## 1. Starting work and handing it off
 
-**Starting** (a new agent, every time):
+### Choosing a starting command
 
-```bash
-agenda next            # the last session's handoff, then the cards it marked do-this-next
-agenda pick            # if nothing is marked: the most urgent open card an agent may do, oldest first
-agenda show H-14       # one card in full: fields, text, related cards both ways, annotations naming it
-                               # (a handoff naming it as one line)
-```
+If you have an assignment, read it with `agenda show ID`. Otherwise choose
+one of these commands. All four are read-only as shown.
+
+| Who is asking? | Example | What Agenda reads and returns with `--format json` |
+|---|---|---|
+| A returning contributor wants to resume a session. | `agenda next` | An object with the latest pinned `handoff`, cards marked `next`, relevant `annotations` and a fallback `suggested` card or null. |
+| A worker wants an available task. | `agenda pick` | An array with the highest-priority eligible card in this backlog, or an empty array. Agenda checks dependencies and claims and breaks priority ties by age. |
+| A coordinator wants to know who can act. | `agenda office next studio` | An object with ranked `actions` from mail and connected backlogs, a `total`, `blocked` cards and `issues`. Use `--all` to see every action and blocked card. |
+| A dashboard needs outstanding work counts. | `agenda office overview studio` | An array with office totals followed by project and inbox rows. Agenda counts open requests, clarifications and known human checks and reports local backup status. |
+
+**In one backlog**, run `next` or `pick` from the checkout or pass `--dir`.
+Both work without an office. Suppose the handoff marks T-1 and someone then
+files a more urgent T-2. The returning contributor sees T-1 in `next`, even
+if work has started. A free worker sees T-2 in `pick`. With no marked cards
+to show, `next` suggests the same card as plain `pick` if one is available.
+Use `pick --claim` for automatic assignment. Agenda rechecks claims before
+it takes a card, so the selection can change. Add `--office studio` to `pick`
+to check private dependencies while choosing from this backlog.
+
+**Across projects**, supply the name of an initialized office from any
+directory. Suppose the compiler project asks the library project to check
+an input and the library asks “Which file?” The [next turn](#whose-turn-is-it)
+belongs to the compiler. The [overview](#outstanding-work-across-projects)
+counts one request, with one clarification for the compiler and one incoming
+request for the library because the library still owes the final answer.
+For unseen notices tied to a subscriber, use `office pending`.
+
+Scripts can keep using each command with `--format json`. Each answers a
+different question and retains its own result format.
+
+### Working on a card
 
 Before closing a card, check `agenda review ID` for unresolved findings. If a
 person still needs to try the change, use `agenda wait-for-check ID --steps TEXT`.
@@ -303,6 +328,7 @@ is replaced (`agenda edit N-4 --no-pin`). Annotations are never deleted: they ar
 | `skill status` / `skill install` / `skill update` | [Inspect or refresh a skill copy](#installing-the-agent-skill). Choose `--agent codex`, `--agent claude` or `--dest DIR`. Preview writes with `--dry-run`. |
 | `office` | Connect projects to an optional local Post Office (5.10). |
 | `office next NAME [--project ALIAS] [--all]` | [Find the next turn across projects](#whose-turn-is-it). |
+| `office overview NAME` | [Count outstanding work across projects](#outstanding-work-across-projects). |
 | `mail` | Send and answer requests in a local mailbox shared across worktrees (5.8). |
 | `stale --decisions [--all]`, `stale --diff ID` | Check cited records or inspect one card's decision diff (5.7). |
 | `stale [--all] [--min-lines N]` | Open cards whose files changed since the card was last edited (5.7). |

@@ -307,8 +307,8 @@ def commands(sub_parser):
     p = sub_parser("office", "manage optional private correspondence across local Git projects")
     group = p.add_subparsers(dest="action", required=True)
 
-    def command(name, help_text):
-        q = sub_parser(name, help_text, group=group)
+    def command(name, help_text, description=None):
+        q = sub_parser(name, help_text, description, group=group)
         q.set_defaults(func=cmd)
         if name != "list":
             q.add_argument("office", metavar="OFFICE")
@@ -336,8 +336,14 @@ def commands(sub_parser):
         "--repair", action="store_true", help="finish pending commits and repair verified local indexes")
     command("list", "list initialized offices")
     command("status", "inspect local history and commit status")
-    command("overview", "summarize requests, clarifications, human checks and backup health")
-    p = command("next", "recommend whose turn it is without claiming work or acknowledging mail")
+    command("overview", "count outstanding requests and human checks across the office",
+            "Read office totals and project and inbox counts from any directory. See unanswered requests, "
+            "clarifications, known human checks and the last local backup status. "
+            "Use office next for a recommended action or office pending for a subscriber's unseen notices.")
+    p = command("next", "recommend whose turn it is across projects, including mail and human checks",
+                "From any directory, find the next action across this office. Clarifications and human checks "
+                "come before replies, prerequisites and other ready cards. This advice never claims work or "
+                "acknowledges mail. Use office overview for totals or pick for a free card in one backlog.")
     p.add_argument("--project", metavar="ALIAS", help="only actions for this project")
     p.add_argument("--all", action="store_true", help="show every available action and blocked card")
     for action in ("link", "unlink"):

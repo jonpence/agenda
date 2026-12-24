@@ -24,8 +24,9 @@ def test_skill_path_works_outside_a_repository(skill):
     assert all((skill / link).is_file() for link in links)
 
 
-def commands(skill, guide):
-    text = (skill / "references" / f"{guide}.md").read_text(encoding="utf-8")
+def commands(skill, guide=None):
+    path = skill / "references" / f"{guide}.md" if guide else skill / "SKILL.md"
+    text = path.read_text(encoding="utf-8")
     for block in re.findall(r"```sh\n(.*?)```", text, re.S):
         for line in block.splitlines():
             program, *args = shlex.split(line)
@@ -44,6 +45,42 @@ def example(reader_command):
         return json.loads(out) if "json" in args else out
 
     return run
+
+
+def test_starting_commands_distinguish_intent_priority_turns_and_totals(skill, example, reader_command, capsys):
+    resume, pick, turn, overview = commands(skill)
+    run = reader_command
+    assert example(resume)["suggested"]["id"] == example(pick)[0]["id"] == "T-1"
+    note = "## Done\nPrepared release.\n## State\nBuild passed.\n## Next\nCheck release."
+    run("handoff", "--note", note, "--next", "T-1", output=False)
+    run("new", "T", "Fix parser", "--priority", "1", output=False)
+
+    def check_local():
+        result = example(resume)
+        assert result["handoff"]["id"] == "N-1" and result["suggested"] is None
+        assert [card["id"] for card in result["next"]] == ["T-1"]
+        assert example(pick)[0]["id"] == "T-2"
+
+    check_local()
+    run("office", "init", "studio")
+    for project in ("compiler", "library"):
+        run("office", "join", "studio", "--as", project, at=project)
+    request = run("mail", "send", "T-1", "--office", "studio", "--to", "library:main", "--body", "Check input")
+    run("mail", "say", request["id"], "--office", "studio", "--body", "Which file?", at="library")
+    check_local()
+
+    # A coordinator can run both office commands outside any checkout.
+    def outside(command):
+        assert cli.main(command) == 0
+        return json.loads(capsys.readouterr().out)
+
+    action, = outside(turn)["actions"]
+    assert (action["action"], action["inbox"], action["final_responder"]) == (
+        "clarify", "compiler:main", "library:main")
+    totals, compiler, library, *_ = outside(overview)
+    assert totals["requests"] == compiler["clarifications"] == library["incoming"] == 1
+    assert outside(turn)["actions"] == [action]
+    assert not run("show", "T-2")[0]["claims"]
 
 
 def test_card_examples_claim_wait_reopen_and_close(skill, example, reader_command):

@@ -1,9 +1,13 @@
 # Agenda
 
-Agenda keeps a team's work in Markdown cards under `todo/`. Use `agenda pick --claim`
-to take the next available task, `agenda show ID` to see its context, and
-`agenda check` to validate the backlog. It runs on Python 3.11 or later with
-the standard library.
+Agenda keeps a team's work in Markdown cards under `todo/`. It runs on Python
+3.11 or later with the standard library.
+
+Returning to a project? Run `agenda next` to read the handoff. Looking for
+free work? Run `agenda pick` to see which card has priority. Someone may have
+marked a different card for you, so use `agenda show ID` for a specific assignment.
+[Choose a starting command](docs/TASKS.md#choosing-a-starting-command) for one
+backlog or a whole office.
 
 | What do you need? | Start here | Where the information lives |
 |---|---|---|
@@ -175,8 +179,8 @@ What, why, where to start.
 
 | Command | What it does |
 |---|---|
-| `next` | Start a session: the last handoff, then the cards it marked do-this-next. |
-| `pick` | The card to do now: most urgent, oldest first, not blocked, not taken, a kind an agent may do. `--claim` takes it. `--routine` offers only cards that need no design choice. |
+| `next` | Resume from the handoff and cards marked next. If none appear, see what `pick` suggests. |
+| `pick` | Find a free card by priority, oldest first among equals. `--claim` takes the selected card. `--routine` limits the choice to routine work. |
 | `show ID...` | A card in full, with related cards, decisions, annotations and a review summary when available. |
 | `list` | One line per card, with filters (`--kind`, `--status`, `--file`, `--grep`, `--found`, `--decision`, and more). |
 | `batch EXPR` | Propose ready cards that can be worked on together based on known paths. No claims are taken. |
@@ -190,7 +194,8 @@ What, why, where to start.
 | `review` | Read review rounds, compare revisions or append evidence. |
 | `mail` | Send requests between worktrees, wait for answers and recover a card's correspondence. |
 | `office` | Connect Git projects, exchange mail with `--office NAME`, back up and restore private correspondence. |
-| `office next NAME` | See whose turn it is across projects. `--all` shows the queue and blocked cards. |
+| `office next NAME` | See whose turn it is across projects, including mail and human checks. `--all` shows the queue and blocked cards. |
+| `office overview NAME` | See mail counts by project and inbox, plus human checks by project. |
 | `handoff` | End a session with a pinned note that the next `next` prints first. |
 | `brief` | Print a card as the prompt for an agent you start, with its write set. |
 | `move` | Carry cards to another backlog, leaving stubs behind. |

@@ -73,8 +73,10 @@ class TodoError(Exception):
 DESCRIPTION = """\
 Task cards for a repository: one Markdown file per card, sorted, picked, linked and annotated.
 
-    {n} pick                 the card to do now: highest priority, oldest first, not blocked, a kind an agent may do
-    {n} next                 start a session: the last handoff, then the cards marked "do this next", by priority
+    {n} next                 resume this backlog from the last handoff and cards marked next
+    {n} pick                 find the highest-priority free card here, regardless of next markers
+    {n} office next NAME     see who can act next across projects, including mail and human checks
+    {n} office overview NAME count outstanding requests and human checks across projects
     {n} show ID              a card (or annotation), its related cards and the annotations that name it
     {n} review ID            review rounds, findings, rechecks and revision coverage
     {n} list [filters]       one line per card (default: the open ones), by priority, then oldest first
@@ -4405,11 +4407,12 @@ def build(prog=None):
     p.add_argument("--exclude", action="append", default=[], metavar="ID", help="skip a card (repeatable)")
     p.set_defaults(func=cmd_query, groups=False, fields=False, saved=False)
 
-    p = sub_parser("pick", "the card to do now: highest priority, oldest first, not blocked, an agent's kind",
-                   "Print the card to work on now: the open card with the most urgent priority (1 first), oldest first "
-                   "among equals. Skip waiting cards, blocked cards, kinds for a person (agent = false "
-                   "in todo.toml) and active or claimed cards by default. --claim records the claim under a lock "
-                   "shared by linked worktrees and marks the selected card active.")
+    p = sub_parser("pick", "find a free card in this backlog by priority, ignoring next markers",
+                   "Choose work in this backlog by priority (1 first), oldest first among equals. "
+                   f"Use `{HOST.name} next` to read the handoff and marked cards. "
+                   "By default pick skips waiting, blocked, active and claimed cards and kinds reserved for people. "
+                   "--office NAME also checks private dependencies while keeping the choice local. "
+                   "Only --claim records a claim shared by linked worktrees and marks the local card active.")
     p.add_argument("--kind", nargs="+", metavar="K", help="only these kinds")
     p.add_argument("-n", type=int, default=1, metavar="N", help="list the top N, one line each, instead of the card")
     p.add_argument("--brief", action="store_true", help="the card's fields, first paragraph and criteria only")
@@ -4423,10 +4426,11 @@ def build(prog=None):
     p.add_argument("--who", metavar="NAME", help=f"with --claim: who takes it (default ${HOST.env_who[0]})")
     p.set_defaults(func=cmd_pick)
 
-    p = sub_parser("next", "start a session: the last handoff, then the cards marked do-this-next",
-                   f"How a session starts: the last session's handoff (the newest pinned one `{HOST.name} handoff` wrote), then "
-                   "the cards it marked do-this-next, most urgent first (one line each; the card in full when there is "
-                   "one, or with --show), then the other pinned annotations and those naming the cards.")
+    p = sub_parser("next", "resume this backlog from the handoff and cards marked next",
+                   "Read the latest pinned handoff, cards marked next in priority order and relevant annotations. "
+                   "A marker records intent and can point to work already in progress. "
+                   f"With no markers to show, suggest the same free card as `{HOST.name} pick` when possible. "
+                   f"Use `{HOST.name} office next NAME` for turns across projects. This command never claims work.")
     p.add_argument("--show", action="store_true", help="print every marked card in full")
     p.add_argument("--brief", action="store_true", help="with --show: fields, first paragraph and criteria only")
     p.set_defaults(func=cmd_next)

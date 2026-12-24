@@ -1,8 +1,9 @@
 # Cards
 
 For an assigned card, start with its full description, criteria, decisions
-and related work. For an unassigned session, use the handoff and the current
-recommendation. These commands leave the queue alone.
+and related work. When resuming a session, read the handoff. If no marked
+cards appear, `next` suggests the same card as a plain `pick` when one is
+available. A marked card may already have an owner. Check before claiming.
 
 ```sh
 agenda next
