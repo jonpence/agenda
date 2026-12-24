@@ -40,7 +40,7 @@ def _table(headings, rows):
 
 # Keep arrays stable even for a single reference or a review with one file.
 QUALIFIED = frozenset("mentions depends accept-waiting at-risk blocker relates found cited-by card origin".split())
-MULTIPLE = QUALIFIED.union("claimant file path decision changed-decision verdict desk mail review revision inbox associated".split())
+MULTIPLE = QUALIFIED.union("linking-card linking-decision claimant file path decision changed-decision verdict desk mail review revision inbox associated".split())
 
 
 def _show(args):

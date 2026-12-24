@@ -71,6 +71,7 @@ class Hit:
     result_id: str = ""
     sort_values: tuple[tuple[str, object], ...] = ()
     decision_diff: bool = False
+    link_summary: str = ""
 
     @property
     def sort_label(self):
@@ -160,6 +161,7 @@ class SearchIndex:
         self.links = defaultdict(lambda: defaultdict(list))
         self.unavailable = set()
         self.unavailable_projects = set()
+        self.missing_decisions = False
         self.local = resolver.reader.project()["name"] or "Local"
         self.desk = {row["qualified_id"]: row["groups"] for row in resolver.reader.desk().cards}
         for alias in resolver.projects:
@@ -200,6 +202,7 @@ class SearchIndex:
         try:
             decisions = self.resolver.decision_records(alias)
         except SourceUnavailable:
+            self.missing_decisions = True
             self.unavailable.add(f"{project} decisions")
         else:
             for ident, row in decisions.items():
@@ -293,6 +296,8 @@ class SearchIndex:
                            and r.kind == hit.kind.lower() and r.values["id"] == hit.result_id), None)
         if not record:
             return None
+        if hit.link_summary:
+            return Preview(record.title, hit.link_summary)
         if hit.decision_diff:
             report = (self.drift or {}).get((source.project, source.id))
             if not report or not report.changes:
@@ -351,8 +356,8 @@ class SearchIndex:
             # An offline project can also affect other projects' references and counts.
             return seen | previous
         fields = query.history_fields
-        if fields & (EDIT_FIELDS | DRIFT_FIELDS):
-            uncertain = {r.record.source for r in self.rows if r.kind == "card" and fields.intersection(r.unknown)}
+        if history := fields & (EDIT_FIELDS | DRIFT_FIELDS):
+            uncertain = {r.record.source for r in self.rows if r.kind == "card" and history.intersection(r.unknown)}
             seen |= {key for key in previous if key[0] in uncertain}
         if "stale" in fields:
             # An unavailable Git comparison is unknown, not a change in status.
@@ -522,6 +527,9 @@ class SearchIndex:
             raise QueryError("Standalone mail has no project sides. Try answered:no or to: instead.")
         fields = query.history_fields
         self.prepare_fields(fields)
+        requested = {t.key for t in query.terms} | {k.lstrip("-") for k in query.sort}
+        links = [name for count, name in (("live-backlinks", "linking-card"), ("decision-backlinks", "linking-decision"))
+                 if count in requested or name in requested]
         hits = []
         def unseen(row):
             return result_identity(row.record.source, row.kind.capitalize(), result_id(row)) in arrivals
@@ -546,6 +554,17 @@ class SearchIndex:
                     edited = row.values.get("edited")
                     when = f"Last edit {edited.date()}  ·  " if edited else ""
                     hit = replace(hit, snippet=when + row.values["edit-state"])
+                if "stale" in fields and row.values.get("stale") == "yes":
+                    detail = "  ·  " + hit.snippet if hit.decision_diff else ""
+                    hit = replace(hit, snippet="Source files changed" + detail)
+            if links and row.kind in ("card", "decision") and not passage and not hit.decision_diff:
+                changed = "stale" in fields and row.values.get("stale") == "yes"
+                details = [hit.snippet] if changed else []
+                for key in links:
+                    label = "Unfinished cards" if key == "linking-card" else "Decisions"
+                    refs = "unavailable" if key in row.unknown else ", ".join(row.values[key]) or "none"
+                    details.append(f"{label}  ·  {refs}")
+                hit = replace(hit, snippet="    ".join(details), link_summary="\n\n".join(details))
             ident = result_id(row)
             labels = tuple(v.label for v in values if v.label)
             # The gold dot already represents unseen. Never export window state.

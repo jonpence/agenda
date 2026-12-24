@@ -172,6 +172,15 @@ def correspondence(records, letters, entry, local, inboxes):
 def link_rows(index):
     """Reverse edges are derived only after all visible records have been indexed."""
     cards = {row.record.label: row for row in index.rows if row.kind == "card"}
+    live = {r.record.source: r.record.label for r in cards.values()
+            if r.values["status"] in ("open", "active", "waiting")}
+    decisions = {r.record.source: r.record.label for r in index.rows if r.kind == "decision"}
+    # A missing checkout can reference any project. Missing annotations also hide office links.
+    incomplete = bool(index.unavailable_projects)
+    sources = (
+        ("live-backlinks", "linking-card", live, incomplete or any("relates" in r.unknown for r in cards.values())),
+        ("decision-backlinks", "linking-decision", decisions, incomplete or index.missing_decisions),
+    )
     counts = defaultdict(int)
     mentions = defaultdict(list)
     for target, groups in index.links.items():
@@ -193,6 +202,17 @@ def link_rows(index):
         links = index.links.get(source, {})
         text = (*row.passages["title"], *row.passages["body"])
         row.values["mentions"] = [ref for p in text for ref in mentions.get((source, p.field), ())]
+        if row.kind in ("card", "decision"):
+            # Annotations share the parent card destination, but the author of the card
+            # did not write those references. Count each other source just once.
+            incoming = {h.source for hits in links.values() for h in hits
+                        if h.source != source and not h.field.startswith("N-")}
+            for count, name, labels, unknown in sources:
+                if unknown:
+                    row.unknown += (count, name)
+                else:
+                    row.values[name] = sorted(labels[ref] for ref in incoming if ref in labels)
+                    row.values[count] = len(row.values[name])
         if row.kind != "annotation":
             row.values["backlinks"] = sum(len(hits) for hits in links.values())
         else:

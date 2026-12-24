@@ -74,6 +74,7 @@ def test_visibility_applies_before_indexing_including_the_root_id(organization, 
     resolver = Resolver(reader)
     index = SearchIndex(resolver, Conversations(reader.threads()))
     assert not index.find("secret") and not index.find(hidden)
+    assert not index.find("type:card live-backlinks:>0 OR decision-backlinks:>0")
     assert hidden not in repr(index.records) and hidden not in repr(index.links)
     assert {h.label for h in index.find("check release")} == {"compiler:T-1", "editor:T-1", "library:T-1"}
     assert index.find("library:T-1")[0].source == resolver.card("library:T-1")

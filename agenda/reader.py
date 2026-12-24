@@ -196,8 +196,13 @@ class Reader:
                             return {}
                         if field == "edit":
                             result[project, item.id] = view.history.edit(item)
-                        elif item.open and (report := view.report(item)):
-                            result[project, item.id] = report["stale"]
+                        elif item.open:
+                            if report := view.report(item):
+                                result[project, item.id] = report["stale"]
+                            elif view.top and view.base(item):
+                                # Git verified the card but it names no comparable paths.
+                                # Pins may forget an old match without matching stale:no.
+                                result[project, item.id] = None
             except SourceUnavailable:
                 continue
         return result

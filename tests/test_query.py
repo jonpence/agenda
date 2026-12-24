@@ -262,6 +262,45 @@ def test_overlap_chain_and_partial_declarations(organization, reader_command):
     assert {h.source.id for h in index.find("-has:conflicts")} == {"T-1", "T-5"}
 
 
+def test_distinct_incoming_sources_across_projects(organization, reader_command):
+    run = reader_command
+    run("office", "init", "studio")
+    for project in ("compiler", "editor"):
+        root = organization[project] / "todo"
+        with (root / "todo.toml").open("a", encoding="utf8") as f:
+            f.write('\n[decisions]\npath = "records"\n')
+        (root / "records").mkdir()
+        (root / "records/0001-paper.md").write_text("# Stock\n\ncompiler:T-1 and compiler:T-1\n")
+        run("office", "join", "studio", "--as", project, at=project)
+        run("new", "T", "Print", "--description", "compiler:T-1 twice compiler:T-1",
+            "--decisions", "0001", at=project, output=False)
+    run("edit", "T-2", "--add", "depends=T-1", "--status", "active", output=False)
+    run("wait-for-check", "T-2", "--steps", "Check", at="editor", output=False)
+    run("new", "T", "Old T-1", output=False)
+    run("edit", "T-3", "--status", "done", output=False)
+    run("annotate", "T-1", "--title", "Reference", "--note", "T-3", "--author", "desk", output=False)
+    index = snapshot(organization, office="studio")
+    hit, = index.find("backlinks:>=7 live-backlinks:2 decision-backlinks:2")
+    assert hit.label == "compiler:T-1"
+    fields = "live-backlinks,decision-backlinks,linking-card,linking-decision"
+    report = run("query", "type:card id:compiler:T-1", "--office", "studio", "--show", fields)
+    assert report["results"][0]["fields"] == {
+        "live-backlinks": 2, "decision-backlinks": 2,
+        "linking-card": ["compiler:T-2", "editor:T-2"], "linking-decision": ["compiler:0001", "editor:0001"]}
+    assert "compiler:T-2, editor:T-2" in hit.snippet
+    assert "compiler:0001, editor:0001" in index.preview(hit).text
+    assert index.find("type:card sort:-live-backlinks")[0].label == hit.label
+    assert index.find("type:card sort:-decision-backlinks")[0].label == hit.label
+    assert index.find("id:compiler:T-3 type:card live-backlinks:0")
+    assert len(index.find("type:decision live-backlinks:1")) == 2
+    assert index.find("type:card linking-card:editor:T-2 linking-decision:compiler:0001")
+    organization["editor"].rename(organization["editor"].with_name("offline"))
+    partial = snapshot(organization, office="studio")
+    assert not partial.find("live-backlinks:>=0 OR decision-backlinks:>=0")
+    assert not partial.find("-live-backlinks:2 OR -linking-decision:editor:0001")
+    assert all(h.sort_values[0][1] is None for h in partial.find("type:card sort:live-backlinks"))
+
+
 def test_overlap_projects_and_unavailable_targets(organization, reader_command):
     run = reader_command
     run("office", "init", "studio")
@@ -453,15 +492,15 @@ def test_examples_are_usable_without_writing_and_preserve_existing_aliases(organ
         items = store.read()
         assert bool(index.find(items["morning"])) == (index.resolver.local != "compiler")
         assert ("reply" in items) == bool(index.resolver.office)
-        assert {"unblock", "stale", "questions", "revisit"} <= items.keys()
+        assert {"unblock", "stale", "questions", "revisit", "reconsider"} <= items.keys()
         with state.locked(store.path):
-            state.write(store.path, {"queries": {"morning": "desk:check", "paper": "cotton", "revisit": "ink"}})
+            state.write(store.path, {"queries": {"morning": "desk:check", "paper": "cotton", "revisit": "ink", "reconsider": "paper"}})
         assert store.read()["morning"] == "desk:check"
         store.change(None, previous=("checks", items["checks"]))
         reopened = SavedSearches(index.resolver)
         assert "checks" not in reopened.read()
         reopened.restore_missing()
-        assert reopened.read() == items | {"morning": "desk:check", "paper": "cotton", "revisit": "ink"}
+        assert reopened.read() == items | {"morning": "desk:check", "paper": "cotton", "revisit": "ink", "reconsider": "paper"}
         assert items["findings"] not in Path(store.path).read_text()
 
 

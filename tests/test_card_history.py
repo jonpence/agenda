@@ -159,6 +159,44 @@ def test_history_is_shared_across_named_queries_and_pin_refresh(records, capsys,
     assert index.pin_baseline(Query(expr), index.find(expr), previous) == previous
 
 
+def test_reconsider_reasons_and_pin_arrivals(records, capsys, monkeypatch):
+    from agenda.saved_searches import examples
+
+    root = records
+    for card in ("T-1", "T-3"):
+        command(root, capsys, "edit", card, "--add", "files=ink.txt")
+    ink = root / "ink.txt"
+    ink.write_text("Blue\n")
+    commit(root, monkeypatch, "2025-01-04T12:00:00Z")
+    expr = Query(examples(False)["reconsider"])
+    assert not snapshot(root).find("@reconsider")
+    (root / "records/0001-ink.md").write_text("# Ink\nUse gold.\n")
+    index = snapshot(root)
+    earlier = index.pin_baseline(expr, index.find("@reconsider"), set())
+    assert len(earlier) == 2
+    ink.write_text("Gold\n" * 50)
+    index = snapshot(root)
+    hits = index.find("@reconsider")
+    both, decision, files = sorted(hits, key=lambda hit: hit.source.id)
+    assert "Source files changed" in both.snippet and "0001" in both.snippet
+    assert both.decision_diff and "Use gold" in index.preview(both).text
+    assert "0001" in decision.snippet and "Source" not in decision.snippet
+    assert files.snippet == "Source files changed"
+    seen = index.pin_baseline(expr, hits, earlier)
+    assert seen - earlier == {files.identity}
+    (root / "records/0001-ink.md").write_text("# Ink\nUse blue.\n")
+    index = snapshot(root)
+    remaining = index.pin_baseline(expr, index.find("@reconsider"), seen)
+    assert remaining == {both.identity, files.identity}
+    assert not index.find("id:T-2 stale:no")
+    (root / "records/0001-ink.md").write_text("# Ink\nUse red.\n")
+    index = snapshot(root)
+    assert index.pin_baseline(expr, index.find("@reconsider"), remaining) - remaining == {decision.identity}
+    index = snapshot(root)
+    monkeypatch.setenv("PATH", "")
+    assert index.pin_baseline(expr, index.find("@reconsider"), seen) == seen
+
+
 def test_shallow_boundary_never_invents_an_edit(records, capsys, tmp_path, monkeypatch):
     (records / "records/0001-ink.md").write_text("Changed")
     commit(records, monkeypatch, "2025-01-05T00:00:00Z")

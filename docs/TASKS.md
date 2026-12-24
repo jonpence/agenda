@@ -619,6 +619,7 @@ card's body and an annotation's body are searched separately.
 | Applies to | Fields |
 | --- | --- |
 | All, where recorded | `type`, `project`, `id`, `title`, `body`, `created`, `activity`, `age`, `idle`, `mentions`, `backlinks` |
+| Cards and decisions | `live-backlinks`, `decision-backlinks`, `linking-card`, `linking-decision` |
 | Card details | `name`, `kind`, `status`, `priority`, `size`, `needs`, `started`, `done`, `claimant`, `file`, `path`, `verdict`, `description`, `criteria`, `notes`, `check` |
 | Card history | `edited`, `since-edit`, `edit-state`, `decision-drift`, `changed-decision` |
 | Card links and workload | `depends`, `accept-waiting`, `at-risk`, `blocker`, `relates`, `found`, `decision`, `mail`, `review`, `desk`, `next`, `ready`, `claimed`, `blocked`, `unblocks`, `stale` |
@@ -630,6 +631,15 @@ card's body and an annotation's body are searched separately.
 | Message or thread | `role` |
 | Thread or request | `messages` |
 | Thread | `rounds` |
+
+**Who links here?** `backlinks` counts individual incoming links. For a card
+or decision, `live-backlinks` counts distinct open, active and waiting cards,
+and `decision-backlinks` counts distinct decision records. A dependency
+and three mentions from the same card count once. Self-links, annotations,
+reviews and mail add nothing to these two counts. An unavailable source
+makes the affected count unknown, so even a search for zero skips it.
+Try `agenda query 'type:decision sort:-live-backlinks' --show live-backlinks,linking-card`.
+Use `linking-card:press:T-2` or `linking-decision:press:0001` to filter by source.
 
 **Whose turn?** `waiting:us` and `waiting:them` refer to the project
 owing the final answer, even after a follow-up. Like `direction`, they
@@ -692,6 +702,7 @@ Record identity breaks ties. The table shows the sort values on each row.
 | `@morning` | Human checks and decisions plus requests awaiting our answer, oldest first. Standalone includes all unanswered requests. |
 | `@checks`, `@decisions` | Cards ready to try or decisions for a person, by priority |
 | `@unblock` | Work ready to pick, ranked by how many other cards it would free |
+| `@reconsider` | Open cards with a changed decision, a missing source file or at least 50 lines added and deleted since the last card commit, by priority then creation date. Use `--show stale,changed-decision` to see both reasons. |
 | `@revisit` | Open priority 3–5 cards filed over two weeks ago with dependencies and no current blockers, oldest first. A card unblocked today can qualify. |
 | `@blocked`, `@unsized` | Blocked work or open cards without a size, at priority 1 or 2 |
 | `@findings`, `@rechecks` | Unresolved high or critical findings, or fixes awaiting a recheck at any severity |

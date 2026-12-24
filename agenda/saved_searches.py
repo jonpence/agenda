@@ -40,6 +40,7 @@ def examples(office):
         "checks": "desk:check sort:priority,created",
         "decisions": "desk:decision sort:priority,created",
         "unblock": "ready:yes sort:-unblocks,priority",
+        "reconsider": "type:card status:open (decision-drift:yes OR stale:yes) sort:priority,created",
         "revisit": "type:card status:open blocked:no has:depends priority:3..5 age:>2w sort:created",
         "blocked": "type:card (status:open OR status:active) priority:1..2 blocked:yes sort:priority,-created",
         "findings": "unresolved:yes (severity:high OR severity:critical) sort:-severity,created",
