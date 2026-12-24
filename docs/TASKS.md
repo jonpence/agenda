@@ -619,7 +619,7 @@ card's body and an annotation's body are searched separately.
 | Applies to | Fields |
 | --- | --- |
 | All, where recorded | `type`, `project`, `id`, `title`, `body`, `created`, `activity`, `age`, `idle`, `mentions`, `backlinks` |
-| Cards and decisions | `live-backlinks`, `decision-backlinks`, `linking-card`, `linking-decision` |
+| Cards and decisions | `live-backlinks`, `decision-backlinks`, `linking-card`, `linking-decision`, `links-to` |
 | Card details | `name`, `kind`, `status`, `priority`, `size`, `needs`, `started`, `done`, `claimant`, `file`, `path`, `verdict`, `description`, `criteria`, `notes`, `check` |
 | Card history | `edited`, `since-edit`, `edit-state`, `decision-drift`, `changed-decision` |
 | Card links and workload | `depends`, `accept-waiting`, `at-risk`, `blocker`, `relates`, `found`, `decision`, `mail`, `review`, `desk`, `next`, `ready`, `claimed`, `blocked`, `unblocks`, `stale` |
@@ -640,6 +640,10 @@ reviews and mail add nothing to these two counts. An unavailable source
 makes the affected count unknown, so even a search for zero skips it.
 Try `agenda query 'type:decision sort:-live-backlinks' --show live-backlinks,linking-card`.
 Use `linking-card:press:T-2` or `linking-decision:press:0001` to filter by source.
+Use `links-to:press:T-1` to find cards and decisions that link to a specific
+target. Supply the qualified ID. This includes historical cards. To see just
+the unfinished cards, try
+`type:card links-to:press:T-1 (status:open OR status:active OR status:waiting)`.
 
 **Whose turn?** `waiting:us` and `waiting:them` refer to the project
 owing the final answer, even after a follow-up. Like `direction`, they

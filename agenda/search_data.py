@@ -181,6 +181,7 @@ def link_rows(index):
         ("live-backlinks", "linking-card", live, incomplete or any("relates" in r.unknown for r in cards.values())),
         ("decision-backlinks", "linking-decision", decisions, incomplete or index.missing_decisions),
     )
+    outgoing = defaultdict(list)
     counts = defaultdict(int)
     mentions = defaultdict(list)
     for target, groups in index.links.items():
@@ -207,6 +208,8 @@ def link_rows(index):
             # did not write those references. Count each other source just once.
             incoming = {h.source for hits in links.values() for h in hits
                         if h.source != source and not h.field.startswith("N-")}
+            for origin in incoming:
+                outgoing[origin].append(row.record.label)
             for count, name, labels, unknown in sources:
                 if unknown:
                     row.unknown += (count, name)
@@ -224,3 +227,11 @@ def link_rows(index):
                 row.unknown += ("unblocks",)
         elif row.kind == "decision":
             row.values["cited-by"] = refs(row.values["project"], [h.source.id for h in links.get("Cards citing this decision", ())])
+
+    # A target can follow its sources in the index. Collect every edge before
+    # assigning the outgoing lists so the two directions agree in either order.
+    for row in index.rows:
+        if row.kind in ("card", "decision"):
+            row.values["links-to"] = sorted(outgoing.get(row.record.source, ()))
+            if "relates" in row.unknown:
+                row.unknown += ("links-to",)

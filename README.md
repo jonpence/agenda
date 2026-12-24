@@ -205,6 +205,7 @@ agenda query 'ready:yes conflicts:0 unscoped:0 sort:priority,-unblocks'
 agenda query '@revisit'
 agenda query '@reconsider' --show stale,changed-decision
 agenda query 'type:card live-backlinks:>0 sort:-live-backlinks' --show live-backlinks,linking-card
+agenda query 'type:decision links-to:press:T-1'
 agenda query '(@checks OR @findings) age:>1w sort:created'
 agenda query '@unblock needs:routine sort:priority' --show size,needs,blocker
 agenda batch '@unblock needs:routine sort:-unblocks,priority' --limit 4

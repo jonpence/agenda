@@ -276,6 +276,7 @@ def test_distinct_incoming_sources_across_projects(organization, reader_command)
             "--decisions", "0001", at=project, output=False)
     run("edit", "T-2", "--add", "depends=T-1", "--status", "active", output=False)
     run("wait-for-check", "T-2", "--steps", "Check", at="editor", output=False)
+    run("edit", "T-1", "--section", "Description", "Self-link to T-1", output=False)
     run("new", "T", "Old T-1", output=False)
     run("edit", "T-3", "--status", "done", output=False)
     run("annotate", "T-1", "--title", "Reference", "--note", "T-3", "--author", "desk", output=False)
@@ -294,6 +295,13 @@ def test_distinct_incoming_sources_across_projects(organization, reader_command)
     assert index.find("id:compiler:T-3 type:card live-backlinks:0")
     assert len(index.find("type:decision live-backlinks:1")) == 2
     assert index.find("type:card linking-card:editor:T-2 linking-decision:compiler:0001")
+    live = 'type:card links-to:"compiler:T-1" (status:open OR status:active OR status:waiting)'
+    assert sorted(h.label for h in index.find(live)) == report["results"][0]["fields"]["linking-card"]
+    decisions = run("query", "type:decision links-to:compiler:T-1", "--office", "studio", "--show", "links-to")
+    assert [r["fields"]["links-to"] for r in decisions["results"]] == [["compiler:T-1"]] * 2
+    assert {h.label for h in index.find("links-to:editor:0001")} == {"editor:T-2"}
+    assert index.find("status:done links-to:compiler:T-1")
+    assert not index.find("links-to:compiler:T-3")  # Only an annotation mentions T-3.
     organization["editor"].rename(organization["editor"].with_name("offline"))
     partial = snapshot(organization, office="studio")
     assert not partial.find("live-backlinks:>=0 OR decision-backlinks:>=0")
