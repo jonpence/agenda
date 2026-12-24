@@ -96,7 +96,8 @@ def _fields():
 def _result(hit):
     # Project keys in Destination can contain absolute paths. Export only the
     # public label and visible identifiers, never a destination or a raw record.
-    return dict(type=hit.kind.lower(), id=hit.result_id or hit.source.id, label=hit.label,
+    evidence = {"matches": hit.evidence()} if hit.occurrences else {}
+    return dict(**evidence, type=hit.kind.lower(), id=hit.result_id or hit.source.id, label=hit.label,
                 source_id=hit.source.id, section=hit.source.section, title=hit.title,
                 field=hit.field, snippet=hit.snippet, sort_label=hit.sort_label, sort_values=dict(hit.sort_values))
 
@@ -128,6 +129,9 @@ def _results(index, query, args, show):
     now = datetime.now(UTC)
     hits = _hits(index, query, now)
     limit = args.limit
+    if args.cmd == "batch" or args.groups:
+        if missing := index.missing_vocabularies(query):
+            raise QueryError("Cannot group incomplete vocabulary results. Unavailable: " + ", ".join(missing))
     if args.cmd == "batch":
         plan = Plan(index, hits)
         labels = {name.casefold(): name for name in plan.cards}
@@ -166,7 +170,7 @@ class _Answer:
 
 
 def _answer(index, query, hits, limit, show, now):
-    missing = set(index.unavailable)
+    missing = set(index.unavailable).union(index.missing_vocabularies(query))
     if any(t.key == "heading" for t in query.terms) and any("heading" in row.unknown for row in index.rows):
         missing.add("decision headings")
     results = [_result(hit) for hit in hits[:limit]]
@@ -193,13 +197,19 @@ def _print_answer(answer, show):
         print("Unavailable: " + _line(", ".join(answer.missing)), file=sys.stderr)
     if results:
         sort = answer.sort
+        evidence = any("matches" in row for row in results)
         headings = ["type", "record", *(show or ([", ".join(sort)] if sort else [])), "title"]
+        if evidence:
+            headings.insert(-1, "matches")
         rows = []
         for row in results:
             label = row["label"]
             if row["type"] in ("review", "request", "thread", "message"):
                 label += " " + row["id"]
             cells = [_display(row["fields"][key]) for key in show] if show else ([row["sort_label"]] if sort else [])
+            if evidence:
+                cells.append(", ".join(f"{m['vocabulary']} · {m['term']} ({m['field']} ×{m['count']})"
+                                       for m in row.get("matches", ())))
             rows.append([row["type"], label, *cells, row["title"]])
         _table(headings, rows)
     if len(results) < answer.total:

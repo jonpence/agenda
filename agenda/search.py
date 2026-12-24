@@ -73,6 +73,23 @@ class Hit:
     decision_diff: bool = False
     link_summary: str = ""
     callout: str = ""
+    occurrences: tuple = ()
+    position: int = 0
+
+    def occurrence(self, position):
+        """Keep the result identity and sort keys while moving to another source span."""
+        occurrence = self.occurrences[position]
+        excerpt = Record(self.source, self.kind, self.label, self.title, ()).hit(occurrence.passage, occurrence.span)
+        return replace(self, position=position, field=excerpt.field, original=excerpt.original,
+                       snippet=excerpt.snippet, span=excerpt.span, emphasis=excerpt.emphasis)
+
+    def evidence(self):
+        counts = {}
+        for o in self.occurrences:
+            key = o.vocabulary, o.term, o.field
+            counts[key] = counts.get(key, 0) + 1
+        return [dict(vocabulary=name, term=term, field=field, count=n)
+                for (name, term, field), n in counts.items()]
 
     @property
     def sort_label(self):
@@ -157,6 +174,7 @@ class SearchIndex:
         self.resolver = resolver
         self.records = []
         self.rows = []
+        self.vocabularies = {}
         self.callouts = None
         self.stale_loaded = False
         self.edits = self.drift = None
@@ -213,6 +231,7 @@ class SearchIndex:
                 self._add(Record(source, "Decision", f"{project}:{ident}", row["title"],
                                  (Passage("body", row["body"]),)))
                 self.rows.append(search_data.decision(self.records[-1], project, row))
+        self.vocabularies[project] = reader.vocabularies(alias)
         kinds = reader.project(alias)["kinds"]
         for row in reader.cards(alias):
             ref = row.get("qualified_id", row["id"])
@@ -323,6 +342,8 @@ class SearchIndex:
         if not hit.field:
             return Preview(record.title, first)
         passage = next((p for p in record.passages if p.field == hit.field), None)
+        if hit.field == "title" and hit.kind == "Request" and hit.original == record.title:
+            passage = Passage("title", record.title)
         if not passage or passage.text != hit.original:
             return None
         caption = f"Criterion {passage.number}" if passage.number else passage.heading
@@ -331,6 +352,9 @@ class SearchIndex:
                         if h.source == hit.source and h.field == hit.field and h.target == hit.target]
             if hit in mentions and len(mentions) > 1:
                 caption = f"Mention {mentions.index(hit)+1} of {len(mentions)}"
+        if hit.occurrences:
+            o = hit.occurrences[hit.position]
+            caption = f"{o.vocabulary}  ·  {o.term}  ·  {hit.position + 1} of {len(hit.occurrences)}"
         if hit.field == "title":
             return Preview(record.title, first, caption=caption)
         return Preview(record.title, passage.text, hit.span, caption)
@@ -354,6 +378,8 @@ class SearchIndex:
         seen = frozenset(hit.identity for hit in hits)
         if not previous:
             return seen
+        if self.missing_vocabularies(query):
+            return seen | previous
         missing = self.unavailable
         if missing - {"mail"} or ("mail" in missing and self.resolver.reader.mail_identity()):
             # An offline project can also affect other projects' references and counts.
@@ -436,8 +462,21 @@ class SearchIndex:
                 matches[term] = shared - selected
         return matches
 
+    def missing_vocabularies(self, query):
+        if not any(t.key and FIELDS[t.key].format == "vocabulary" for t in query.terms):
+            return []
+        return sorted(f"{alias or self.local} vocabulary {name}" for alias in self.resolver.projects
+                      for name in query.vocabulary_names(alias or self.local)
+                      if name not in self.vocabularies.get(alias or self.local, {}))
+
     def comparisons(self, query, selected=None):
         comparisons = self.selection_matches(query, selected) if query.uses_selection else {}
+        for t in query.terms:
+            if t.key and FIELDS[t.key].format == "vocabulary":
+                comparisons[t] = {project: lists[t.value] for project, lists in self.vocabularies.items()
+                                  if t.value in lists}
+                if not comparisons[t]:
+                    raise QueryError(f"Vocabulary {t.value} unavailable. Check [vocabulary.{t.value}] in todo.toml.")
         if not compares_files(query):
             return comparisons
         index = self.overlaps
@@ -465,6 +504,8 @@ class SearchIndex:
 
     def suggestions(self, key):
         field = FIELDS[key]
+        if field.format == "vocabulary":
+            return sorted({name for lists in self.vocabularies.values() for name in lists})
         if field.format == "reference":
             local = self.resolver.projects[self.resolver.local]
             return sorted((r.record.label if r.record.source.project != local else r.record.source.id
@@ -562,8 +603,9 @@ class SearchIndex:
         def unseen(row):
             return result_identity(row.record.source, row.kind.capitalize(), result_id(row)) in arrivals
 
-        for row, passage, span, values in matching(self.rows, query, now, self.comparisons(query, selected),
-                                                   unseen=unseen if arrivals else None):
+        comparisons = self.comparisons(query, selected)
+        for row, passage, span, values, occurrences in matching(self.rows, query, now, comparisons,
+                                                               unseen=unseen if arrivals else None):
             if row.kind == "annotation" and not passage:
                 passage = row.record.passages[0]
                 span = (0, len(passage.text))
@@ -600,6 +642,10 @@ class SearchIndex:
                     refs = "unavailable" if key in row.unknown else ", ".join(row.values[key]) or "none"
                     details.append(f"{label}  ·  {refs}")
                 hit = replace(hit, snippet="    ".join(details), link_summary="\n\n".join(details))
+            if occurrences:
+                order = {p.field: i for i, p in enumerate(record.passages)}
+                ordered = tuple(sorted(occurrences, key=lambda o: (order.get(o.passage.field, -1), o.span)))
+                hit = replace(hit, occurrences=ordered, callout="", link_summary="", decision_diff=False).occurrence(0)
             ident = result_id(row)
             labels = tuple(v.label for v in values if v.label)
             # The gold dot already represents unseen. Never export window state.

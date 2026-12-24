@@ -112,6 +112,10 @@ class Reader:
         return dict(title=card.title, status=card.status, priority=card.priority)
 
     @_read
+    def vocabularies(self, alias=None):
+        return self._backlog(self._project(alias)).vocabularies
+
+    @_read
     def project(self, alias=None):
         """Use the identity and local record ID as a key, never a display name alone."""
         project = self._project(alias)

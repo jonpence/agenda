@@ -245,6 +245,18 @@ A plain `agenda list` includes active work and cards waiting for a human
 check. Its equivalent is `agenda query 'status:open OR status:active OR status:waiting'`.
 Use `status:open` alone to match `agenda list --status open`.
 
+To watch a project's terminology, put a named list in `todo/todo.toml`.
+
+```toml
+[vocabulary.retired]
+terms = ["red ink", { text = "PDF", case_sensitive = true }]
+```
+
+`agenda query 'kind:T vocab.criteria:retired'` checks acceptance criteria
+on T cards and shows which terms matched. Use `vocab:retired` for a broader
+search. Each project supplies its own list. The [query guide](docs/TASKS.md)
+covers phrases, fields and missing lists.
+
 Use `linked:T-1` to find direct connections through `depends`, `found` or
 `relates` in either direction. In a single backlog this finds the same cards
 as `agenda list --all --relates T-1`. Use `relates:T-1` for cards that name

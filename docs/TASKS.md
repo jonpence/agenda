@@ -581,6 +581,62 @@ environment as Agenda with `python -m pip install "markdown-it-py>=4.4,<5"`.
 Without it, Agenda reports unavailable headings and rejects callout queries
 so a missing parser cannot silently hide a warning.
 
+A project can share lists of terms through its tracked `todo.toml`.
+Everyone who reads the backlog can see the terms. Keep private information
+out of these lists. Matches are advisory. Publication checks run separately.
+
+```toml
+[vocabulary.retired]
+description = "Names to check before the next edition"
+match = "word"
+case_sensitive = false
+whitespace = "flexible"
+terms = [
+    "red ink",
+    { text = "PDF", case_sensitive = true },
+    { text = "misprint", match = "prefix" },
+]
+```
+
+```sh
+agenda query 'kind:T status:open vocab:retired'
+agenda query 'kind:T (vocab.title:retired OR vocab.criteria:retired)' --format json
+agenda query 'type:decision vocab.body:retired'
+agenda query 'type:annotation vocab:retired'
+agenda query 'type:card -vocab:retired'
+```
+
+Use a lowercase letter followed by up to 47 lowercase letters, digits,
+underscores or hyphens for the list name. Give each list at least one
+single-line literal without surrounding spaces. Agenda checks settings and
+duplicates when it reads the backlog, including during `agenda check`.
+The example shows the defaults. An entry can override any of the three
+matching settings.
+
+- `word` checks both ends of the whole phrase using the same boundaries as
+  `word:`. `prefix` checks the beginning only. `substring` allows a match
+  anywhere. `exact` requires the entire passage, such as a single criterion.
+- `flexible` accepts runs of spaces, tabs and soft line wraps between words.
+  Blank lines, hard breaks and new list items break a phrase. Use `exact`
+  for literal whitespace. Agenda searches the source, including Markdown
+  markup and code.
+
+`vocab:` checks authored titles and text. Use `vocab.title:` for card,
+annotation or decision titles and request subjects. `vocab.body:` checks
+record text, including the original heading of a decision. Card sections
+have their own filters, `vocab.description:`, `vocab.criteria:`,
+`vocab.notes:` and `vocab.check:` (human verification steps). Search
+annotations and reviews separately from the card. As with other filters,
+negation only applies to records of a compatible type.
+
+JSON results with evidence include `matches` grouped by vocabulary, term
+and field with a count. When several OR branches succeed, Agenda shows
+evidence from the first successful branch. Each project uses its own
+definition, including the originating project for correspondence.
+A missing list is unknown even under negation. Agenda reports incomplete
+coverage in `unavailable` and refuses to plan a batch from incomplete
+vocabulary results. If no project supplies the list, the query fails.
+
 Use `word:ink` to match a whole word in an ID, title or body. For example,
 `type:card (word:"red ink" OR word:foil) -word:sample` finds cards about
 either finish and excludes samples marked with the word “sample”.

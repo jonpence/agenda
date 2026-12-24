@@ -470,9 +470,13 @@ OLD = textwrap.dedent("""\
 def test_import_keeps_text_and_structure(backlog, tmp_path, capsys):
     src = tmp_path / "TODO.md"
     src.write_text(OLD, encoding="utf-8")
+    with open(os.path.join(backlog, "todo.toml"), "a", encoding="utf8") as config:
+        config.write('\n[vocabulary.retired]\nterms = ["red ink", {text="ink", match="prefix"}]\n')
+    before = T.Backlog(backlog).vocabularies
     rc, out = run(capsys, "import", "--dir", backlog, str(src), "--date", "2026-01-01")
     assert rc == 0
     B = T.Backlog(backlog)
+    assert B.vocabularies == before
     t1, t2, u1 = B.cards["T-1"], B.cards["T-2"], B.cards["U-1"]
     assert t1.status == "done" and t1.title == "An old task" and t1.created == "2026-01-05"
     assert t1.depends == [] and "T-2" in t1.relates                 # "nothing; T-2 would help" is not a dependency

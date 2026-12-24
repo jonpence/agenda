@@ -596,6 +596,14 @@ class Backlog:
         except tomllib.TOMLDecodeError as e:
             raise TodoError(f"{path}: {e}") from None
         self.policy = publication.load(s, HOST.publication_home()) if "publication" in s else None
+        self.vocabulary_settings = s.get("vocabulary", {})
+        self.vocabularies = {}
+        if "vocabulary" in s:
+            from . import vocabulary
+            try:
+                self.vocabularies = vocabulary.load(self.vocabulary_settings)
+            except ValueError as exc:
+                raise TodoError(f"{SETTINGS}: {exc}") from None
         self.name = s.get("name", "")
         self.kinds = {k: (v if isinstance(v, dict) else {"name": str(v)}) for k, v in s.get("kinds", {}).items()}
         self.priorities = {int(k): v for k, v in s.get("priorities", {}).items()} or dict(DEFAULT_PRIORITIES)
@@ -664,6 +672,9 @@ class Backlog:
                 lines.append(f"unsettled = {_val(self.unsettled)}")
             if self.settled != SETTLED:
                 lines.append(f"settled = {_val(self.settled)}")
+        if self.vocabulary_settings:
+            from . import vocabulary
+            lines.extend(vocabulary.settings(self.vocabulary_settings))
         with open(os.path.join(self.root, SETTINGS), "w", encoding="utf-8", newline="\n") as f:
             f.write("\n".join(lines) + "\n")
 

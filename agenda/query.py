@@ -5,9 +5,8 @@ from difflib import get_close_matches
 from fnmatch import translate
 from heapq import merge
 import re
-import unicodedata
 
-from . import card_filters, mail
+from . import card_filters, mail, vocabulary
 from .references import SECTION_PREFIX
 
 
@@ -38,13 +37,13 @@ class Field:
 
     @property
     def sortable(self):
-        return self.format not in ("text", "reference")
+        return self.format not in ("text", "reference", "vocabulary")
 
     @property
     def hint(self):
         if self.choices:
             return " / ".join(self.choices)
-        return {"text": 'contains   "two words"', "number": "1..3, >=2", "date": "YYYY-MM-DD, >=, ..",
+        return {"vocabulary": "project list name", "text": 'contains   "two words"', "number": "1..3, >=2", "date": "YYYY-MM-DD, >=, ..",
                 "duration": ">3d, 1h..2w", "revision": "commit prefix",
                 "reference": "T-15 or press:T-15"}.get(self.format, "exact value")
 
@@ -62,6 +61,11 @@ field("id", TYPES, "Local or qualified record ID")
 field("title", TYPES, "Title or caption", "text")
 field("body", TYPES, "Record text", "text")
 field("word", TYPES, "Whole word or quoted phrase in IDs, titles or text", "text")
+field("vocab", TYPES, "Named vocabulary in visible titles and text", "vocabulary")
+field("vocab.title", CARD + NOTE + DECISION + ("request",), "Named vocabulary in the title", "vocabulary")
+field("vocab.body", TYPES, "Named vocabulary in record text", "vocabulary")
+for section in ("description", "criteria", "notes", "check"):
+    field("vocab." + section, CARD, "Named vocabulary in card " + section, "vocabulary")
 field("callout", TYPES, "Markdown callout in record text", choices=CALLOUTS)
 field("created", TYPES, "Date created", "date")
 field("activity", TYPES, "Latest recorded visible activity", "date")
@@ -243,19 +247,6 @@ def file_test(key, value):
     return lambda v: _glob(parts, v.casefold().replace("\\", "/").split("/"))
 
 
-def _joins(text, edge, step):
-    """An internal hyphen joins two word characters, including the digits in T-12."""
-    def word(i):
-        if 0 <= i < len(text):
-            c = text[i]
-            return c == "_" or c.isalnum() or unicodedata.category(c).startswith("M")
-        return False
-
-    neighbor = edge + step
-    return word(neighbor) or (0 <= neighbor < len(text) and text[neighbor] == "-"
-                              and word(edge) and word(neighbor + step))
-
-
 class _WholeWord:
     def __init__(self, value):
         self.literal = re.compile(re.escape(value), re.I)
@@ -263,7 +254,7 @@ class _WholeWord:
     def finditer(self, text):
         start = 0
         while match := self.literal.search(text, start):
-            if _joins(text, match.start(), -1) or _joins(text, match.end() - 1, 1):
+            if vocabulary.joins(text, match.start(), -1) or vocabulary.joins(text, match.end() - 1, 1):
                 # A rejected phrase can overlap a later valid occurrence.
                 start = match.start() + 1
             else:
@@ -303,6 +294,10 @@ def term(token):
     if present:
         key = value.casefold()
     field = lookup(key, qualified=bool(QUALIFIED.fullmatch(raw)) and not present) if key else None
+    if field and field.format == "vocabulary":
+        if present or not vocabulary.NAME.fullmatch(value.lower()):
+            raise QueryError(f"Use a named list, for example {key}:retired.")
+        return Term(key, value.lower(), neg, False, None, None)
     if present:
         return Term(key, "", neg, True, None, None)
     fmt = field.format if field else "text"
@@ -328,7 +323,7 @@ def term(token):
 
 
 TOKEN = re.compile(r'(?:[^\s()"]|"(?:[^"\\]|\\.)*")+|[()]')
-FIELD_TOKEN = re.compile(r"(?:^|[\s(])-?[a-zA-Z][\w-]*:")
+FIELD_TOKEN = re.compile(r"(?:^|[\s(])-?(?:[a-zA-Z][\w-]*|(?i:vocab)\.[\w-]+):")
 QUALIFIED = re.compile(r"[\w.-]+:(?:[a-z]+-\d+|\d{4,})", re.I)
 ALIAS = re.compile(r"@[a-zA-Z][a-zA-Z0-9_-]{0,47}")
 
@@ -426,6 +421,30 @@ class Query:
                 self.types.add(t.value.lower())
             elif t.key and len(FIELDS[t.key].types) == 1:
                 self.types.update(FIELDS[t.key].types)
+
+    def vocabulary_names(self, project):
+        """Ignore branches ruled out by explicit project filters, even inside nested groups."""
+        def visit(tree):
+            names = set()
+            possible = False
+            for group in tree:
+                branch = set()
+                for item in group:
+                    if isinstance(item, Term):
+                        if item.key == "project" and not item.present and item.test(project) == item.negative:
+                            break
+                        if item.key and FIELDS[item.key].format == "vocabulary":
+                            branch.add(item.value)
+                    else:
+                        nested = visit(item)
+                        if nested is None:
+                            break
+                        branch.update(nested)
+                else:
+                    possible = True
+                    names.update(branch)
+            return names if possible else None
+        return visit(self.tree) or set()
 
     @property
     def uses_selection(self):
@@ -530,6 +549,19 @@ class Row:
         key = "" if t.key == "word" else t.key
         if key and (self.kind not in FIELDS[key].types or key in self.unknown):
             return None
+        if key and FIELDS[key].format == "vocabulary":
+            entries = comparisons[t].get(self.values["project"])
+            if not entries:
+                return None
+            scope = key.partition(".")[2]
+            found = vocabulary.occurrences(self, t.value, entries, scope)
+            if t.negative:
+                return None if next(found, None) else (4, None, None)
+            evidence = tuple(found)
+            if not evidence:
+                return None
+            first = evidence[0]
+            return (2 if first.field == "title" else 3, first.passage, first.span, evidence)
         if t.selection:
             members = comparisons[t]
             if key == "card":
@@ -591,14 +623,19 @@ class Row:
             return 4, None, None
         for group in tree:
             best = (5, None, None)
+            evidence = []
             for item in group:
                 match = (self.match(item, now, comparisons) if isinstance(item, Term)
                          else self.evaluate(item, now, comparisons))
                 if match is None:
                     break
+                if len(match) == 4:
+                    evidence.extend(match[3])
                 if match[0] < best[0]:
-                    best = match
+                    best = match[:3]
             else:
+                if evidence:
+                    return (*best, tuple(dict.fromkeys(evidence)))
                 return best
 
     def order(self, name, rank, now):
@@ -645,9 +682,10 @@ def matching(rows, query, now=None, comparisons=None, *, unseen=None):
         present.sort(key=lambda m, index=i: m[2][index].key, reverse=key.startswith("-"))
         matches = present + missing
     seen = set()
-    for row, (_, passage, span), values in matches:
+    for row, match, values in matches:
+        _, passage, span = match[:3]
         if row.group:
             if row.group in seen:
                 continue
             seen.add(row.group)
-        yield row, passage, span, values
+        yield row, passage, span, values, match[3] if len(match) == 4 else ()
