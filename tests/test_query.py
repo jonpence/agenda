@@ -658,3 +658,125 @@ def test_temporary_selection_cannot_be_saved_or_shadow_an_older_alias(organizati
     assert resolve("id:@selection", index.resolver).uses_selection
     store.change("renamed", query="type:card", previous=("selection", "type:card"))
     assert resolve("@selection", index.resolver).uses_selection
+
+
+def test_whole_words_observe_unicode_and_id_boundaries():
+    for needle, good, bad in (
+        ("ink", "(INK), -ink!", "ink2 ink_jar pink blue-ink ink-proof inké 猫ink"),
+        ("12", "#12.", "T-12 123 X12"),
+        ("T-12", "press:T-12", "T-123 T-12-a prep-T-12"),
+        ("café", "CAFÉ.", "cafés"),
+        ("cafe", "cafe!", "cafe\u0301"),
+        ("猫", "「猫」", "小猫"),
+        ("C++", "C++.", "C++17"),
+        ('"red ink"', "red ink.", "red inkjet red ink_pad"),
+    ):
+        q = Query("word:" + needle)
+        assert q.pattern.search(good)
+        assert not q.pattern.search(bad)
+    assert Query("body:ink").pattern.search("pink")
+    assert Query("literal:word:ink").literal == "word:ink"
+    assert Query("word:T-12", ("word",)).literal == "word:T-12"
+    assert Query('word:"a a"').pattern.search("ba a a").span() == (3, 6)
+    for text in ("word:", 'word:""', 'word:"   "', "-word:", "sort:word", "callout:"):
+        with pytest.raises(QueryError):
+            Query(text)
+    with pytest.raises(QueryError, match="note / tip / important / warning / caution"):
+        Query("callout:danger")
+
+
+def test_whole_phrases_share_offsets_with_results_and_preview(organization, reader_command):
+    body = "Inkjet prints red  inkjet. 🖋 Red  ink, then red  ink."
+    reader_command("new", "T", "Printing", "--description", body, output=False)
+    index = snapshot(organization)
+    text = 'type:card (word:"red  ink" OR word:gold) -word:pink'
+    hit, = index.find(text)
+    pos = body.index("Red")
+    assert hit.span == (pos, pos + 8) == index.preview(hit).span
+    assert hit.snippet[slice(*hit.emphasis)] == "Red ink"
+    assert [m[0] for m in Query(text).pattern.finditer(body)] == ["Red  ink", "red  ink"]
+    assert [h.source.id for h in index.find("type:card -word:ink")] == ["T-1"]
+    assert reader_command("query", text)["results"][0]["id"] == "T-2"
+    fields = reader_command("query", "--fields")
+    assert "Whole word" in fields["word"]["description"] and not fields["word"]["sortable"]
+    assert fields["callout"]["multiple"] and "warning" in fields["callout"]["choices"]
+
+
+def test_callouts_are_lazy_and_require_a_parser(organization, monkeypatch):
+    import sys
+    index = snapshot(organization)
+    monkeypatch.setitem(sys.modules, "agenda.markdown", None)
+    assert index.find("word:release")
+    assert index.callouts is None
+    with pytest.raises(QueryError, match="markdown-it-py"):
+        index.find("type:card -has:callout")
+
+
+def test_callout_only_in_first_literal_quote_marker(organization, reader_command):
+    pytest.importorskip("markdown_it")
+    raw = r"""[!WARNING] plain
+
+> Ordinary quote
+> [!WARNING] later
+
+> First paragraph
+>
+> [!WARNING] second paragraph
+
+> \[!WARNING] escaped
+
+> [!WARNING]suffix
+
+> [!other] unknown
+
+> `[!WARNING]` inline
+
+```md
+> [!WARNING] Check again.
+```
+
+> [!warning] Check again.
+
+> > [!TIP] Nested.
+"""
+    run = reader_command
+    run("new", "T", "Ink", "--description", raw, output=False)
+    index = snapshot(organization)
+    assert not index.find("callout:note OR callout:important OR callout:caution")
+    hit, = index.find("type:card callout:WARNING")
+    pos = raw.index("warning")
+    assert hit.span == (pos, pos + 7) == index.preview(hit).span
+    assert hit.snippet[slice(*hit.emphasis)] == "warning"
+    assert hit.callout == "WARNING" and hit.snippet == "warning  Check again."
+    assert index.find("has:callout")[0].span == hit.span
+    assert index.find("type:card callout:tip")[0].original.count("TIP") == 1
+    assert [h.source.id for h in index.find("type:card -callout:warning")] == ["T-1"]
+    columns = run("query", "type:card sort:callout", "--show", "callout")["results"]
+    assert [r["fields"]["callout"] for r in columns] == [["warning", "tip"], []]
+
+
+def test_callouts_search_visible_decisions_reviews_annotations_and_mail(organization, reader_command):
+    pytest.importorskip("markdown_it")
+    run = reader_command
+    root = organization["compiler"] / "todo"
+    with (root / "todo.toml").open("a", encoding="utf8") as config:
+        config.write('\n[decisions]\npath = "records"\n')
+    (root / "records").mkdir()
+    (root / "records/0001-ink.md").write_text("# Ink\n\n> [!NOTE]\n> Use blue.\n")
+    run("review", "T-1", "round", "--who", "reviewer", "--event", "first", "--body", "Proof",
+        "--base", "HEAD", "--head", "HEAD", "--scope", "Paper", "--checks", "> [!IMPORTANT] Trim",
+        "--omitted", "Large batches")
+    run("annotate", "T-1", "--title", "Finish", "--note", "> [!TIP] Foil", "--author", "press", output=False)
+    run("office", "init", "studio")
+    for name in ("compiler", "editor", "library"):
+        run("office", "join", "studio", "--as", name, at=name)
+    for target, kind in (("editor", "CAUTION"), ("library", "WARNING")):
+        run("mail", "send", "T-1", "--to", target + ":main", "--office", "studio",
+            "--body", f"> [!{kind}]\n> Check the trim.")
+    index = snapshot(organization, "editor", "studio")
+    assert not index.find("callout:warning OR (type:card callout:tip)")
+    for record, kind in (("decision", "note"), ("annotation", "tip"), ("review", "important"),
+                         ("message", "caution"), ("request", "caution"), ("thread", "caution")):
+        hit, = index.find(f"type:{record} callout:{kind}")
+        assert hit.original[slice(*hit.span)] == kind.upper()
+        assert index.preview(hit).span == hit.span

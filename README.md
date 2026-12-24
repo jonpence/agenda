@@ -206,6 +206,7 @@ agenda query '@revisit'
 agenda query '@reconsider' --show stale,changed-decision
 agenda query 'type:card live-backlinks:>0 sort:-live-backlinks' --show live-backlinks,linking-card
 agenda query 'type:decision links-to:press:T-1'
+agenda query 'type:card word:"red ink" -word:sample'
 agenda query '(@checks OR @findings) age:>1w sort:created'
 agenda query '@unblock needs:routine sort:priority' --show size,needs,blocker
 agenda batch '@unblock needs:routine sort:-unblocks,priority' --limit 4
@@ -213,6 +214,9 @@ agenda query --fields
 agenda query --saved --office studio
 agenda query '@morning' --office studio --format json
 ```
+
+To find warnings, try `agenda query 'callout:warning OR callout:caution'`.
+Callout searches use the optional [Markdown parser](docs/TASKS.md#search-fields-and-saved-queries).
 
 For a briefing, ask several questions in one command. Agenda loads the
 workspace once and returns each answer under the name you chose. Here

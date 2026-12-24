@@ -449,9 +449,33 @@ annotation, these are the annotation and its source card respectively.
 An empty search result succeeds. Invalid queries and inaccessible scopes
 exit with code 2. A partially readable scope lists missing sources under
 `unavailable` in JSON or on standard error in text modes. This includes
-standalone mail when no mailbox has been initialized. Decision heading
-searches need the optional Markdown parser (`python -m pip install "markdown-it-py>=4.4,<5"`). Missing headings are reported
-when a query needs them. Ordinary text search still covers decision bodies.
+standalone mail when no mailbox has been initialized. Decision headings
+and callouts use the optional Markdown parser. Install it in the same
+environment as Agenda with `python -m pip install "markdown-it-py>=4.4,<5"`.
+Without it, Agenda reports unavailable headings and rejects callout queries
+so a missing parser cannot silently hide a warning.
+
+Use `word:ink` to match a whole word in an ID, title or body. For example,
+`type:card (word:"red ink" OR word:foil) -word:sample` finds cards about
+either finish and excludes samples marked with the word “sample”.
+Agenda ignores case and preserves the exact spacing inside a phrase.
+Unicode letters, numbers, combining marks and underscores belong to a word.
+A hyphen between two such characters joins them. Other punctuation separates
+words, so `word:T-12` matches `press:T-12` and skips `T-123` and `T-12-a`.
+Ordinary searches still match substrings. Use `literal:word:ink` to find
+the query itself.
+
+Use `callout:note`, `callout:tip`, `callout:important`, `callout:warning` or
+`callout:caution` for a Markdown quote that opens with a marker like this one.
+
+> [!CAUTION]
+> Check the trim before folding.
+
+Try `agenda query '(callout:warning OR callout:caution) sort:-activity' --show callout`.
+Agenda lists each matching record once and shows its callouts in source
+order. A thread result points to the matching visible letter. `has:callout`
+finds any kind. Agenda treats fenced examples, escaped markers and ordinary
+quotes as text. A passage too large for Markdown layout is also plain text.
 
 | Find | Query |
 | --- | --- |

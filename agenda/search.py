@@ -72,6 +72,7 @@ class Hit:
     sort_values: tuple[tuple[str, object], ...] = ()
     decision_diff: bool = False
     link_summary: str = ""
+    callout: str = ""
 
     @property
     def sort_label(self):
@@ -125,7 +126,8 @@ class Record:
         excerpt = prefix + re.sub(r"\s+", " ", text[start:start+160].lstrip())
         if mark:
             left = len(prefix) + len(re.sub(r"\s+", " ", text[start:mark[0]].lstrip()))
-            emphasis = left, left + mark[1] - mark[0]
+            length = len(re.sub(r"\s+", " ", text[mark[0]:mark[1]]))
+            emphasis = left, left + length
         return Hit(self.source, self.kind, self.label, self.title, excerpt, passage.field if passage else "",
                    span, emphasis, text if span else None, target, relation)
 
@@ -155,6 +157,7 @@ class SearchIndex:
         self.resolver = resolver
         self.records = []
         self.rows = []
+        self.callouts = None
         self.stale_loaded = False
         self.edits = self.drift = None
         self.notes = set()
@@ -484,7 +487,32 @@ class SearchIndex:
                     values.add(str(v.date() if field.format == "date" else v))
         return sorted(values, key=str.casefold)
 
+    def _load_callouts(self):
+        try:
+            from .markdown import callouts
+        except ImportError:
+            raise QueryError('Callout searches need the Markdown parser. Run python -m pip install "markdown-it-py>=4.4,<5".') from None
+        # A request, message and thread can all present the same letter.
+        cache = {}
+        for row in self.rows:
+            kinds, spans = [], []
+            for p in row.passages["body"]:
+                if "[!" not in p.text:
+                    continue
+                if p.text not in cache:
+                    cache[p.text] = {(start, start + len(kind)): caption for kind, start, caption in callouts(p.text)}
+                for start, end in cache[p.text]:
+                    kind = p.text[start:end].lower()
+                    kinds.append(kind)
+                    spans.append((p, start))
+            if kinds:
+                row.values["callout"] = kinds
+                row.spans["callout"] = spans
+        self.callouts = cache
+
     def prepare_fields(self, fields):
+        if "callout" in fields and self.callouts is None:
+            self._load_callouts()
         if any(key in FILE_COUNTS for key in fields):
             _ = self.overlaps
         fields = set(fields)
@@ -526,8 +554,8 @@ class SearchIndex:
         if not self.resolver.office and any(t.key in ("direction", "waiting") for t in query.terms):
             raise QueryError("Standalone mail has no project sides. Try answered:no or to: instead.")
         fields = query.history_fields
-        self.prepare_fields(fields)
         requested = {t.key for t in query.terms} | {k.lstrip("-") for k in query.sort}
+        self.prepare_fields(requested)
         links = [name for count, name in (("live-backlinks", "linking-card"), ("decision-backlinks", "linking-decision"))
                  if count in requested or name in requested]
         hits = []
@@ -541,8 +569,15 @@ class SearchIndex:
                 span = (0, len(passage.text))
             record = row.record
             hit = record.hit(passage, span)
-            if row.kind == "request" and passage and span and span[1] <= len(record.title):
-                hit = replace(hit, snippet=record.detail)
+            if passage and "callout" in requested and span in self.callouts.get(passage.text, {}):
+                marker = passage.text[slice(*span)]
+                caption = self.callouts[passage.text][span]
+                hit = replace(hit, callout=marker.upper(), snippet=f"{marker}  {caption}".rstrip(),
+                              emphasis=(0, len(marker)))
+            elif row.kind == "request" and passage and span and span[1] <= len(record.title):
+                hit = replace(hit, snippet=record.detail, emphasis=None)
+            elif "word" in requested and hit.field == "title" and record.opening:
+                hit = replace(hit, snippet=record.hit().snippet, emphasis=None)
             if row.kind == "card" and not passage and row.values["desk"][0] == "yes":
                 labels = {"check": "Ready to try", "decision": "Decision"}
                 hit = replace(hit, snippet="   ·   ".join(labels[v] for v in row.values["desk"][1:]))

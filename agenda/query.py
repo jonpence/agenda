@@ -3,7 +3,9 @@ from dataclasses import dataclass, field as default_field
 from datetime import UTC, date, datetime
 from difflib import get_close_matches
 from fnmatch import translate
+from heapq import merge
 import re
+import unicodedata
 
 from . import mail
 from .references import SECTION_PREFIX
@@ -20,6 +22,7 @@ REVIEW = ("review",)
 NOTE = ("annotation",)
 DECISION = ("decision",)
 BOOL = ("yes", "no")
+CALLOUTS = ("note", "tip", "important", "warning", "caution")
 SCALARS = ("date", "number", "duration")
 EDIT_FIELDS = frozenset(("edited", "since-edit", "edit-state"))
 DRIFT_FIELDS = frozenset(("decision-drift", "changed-decision"))
@@ -58,6 +61,8 @@ field("project", TYPES, "Project or originating project of a request")
 field("id", TYPES, "Local or qualified record ID")
 field("title", TYPES, "Title or caption", "text")
 field("body", TYPES, "Record text", "text")
+field("word", TYPES, "Whole word or quoted phrase in IDs, titles or text", "text")
+field("callout", TYPES, "Markdown callout in record text", choices=CALLOUTS)
 field("created", TYPES, "Date created", "date")
 field("activity", TYPES, "Latest recorded visible activity", "date")
 field("age", TYPES, "Time since creation", "duration")
@@ -239,6 +244,50 @@ def file_test(key, value):
     return lambda v: _glob(parts, v.casefold().replace("\\", "/").split("/"))
 
 
+def _joins(text, edge, step):
+    """An internal hyphen joins two word characters, including the digits in T-12."""
+    def word(i):
+        if 0 <= i < len(text):
+            c = text[i]
+            return c == "_" or c.isalnum() or unicodedata.category(c).startswith("M")
+        return False
+
+    neighbor = edge + step
+    return word(neighbor) or (0 <= neighbor < len(text) and text[neighbor] == "-"
+                              and word(edge) and word(neighbor + step))
+
+
+class _WholeWord:
+    def __init__(self, value):
+        self.literal = re.compile(re.escape(value), re.I)
+
+    def finditer(self, text):
+        start = 0
+        while match := self.literal.search(text, start):
+            if _joins(text, match.start(), -1) or _joins(text, match.end() - 1, 1):
+                # A rejected phrase can overlap a later valid occurrence.
+                start = match.start() + 1
+            else:
+                yield match
+                start = match.end()
+
+    def search(self, text):
+        return next(self.finditer(text), None)
+
+
+class _Highlights:
+    """Apply each positive term's own boundaries when painting a mixed query."""
+    def __init__(self, patterns):
+        self.patterns = patterns
+
+    def finditer(self, text):
+        streams = (p.finditer(text) for p in self.patterns)
+        return merge(*streams, key=lambda m: m.start())
+
+    def search(self, text):
+        return next(self.finditer(text), None)
+
+
 def term(token):
     neg = token.startswith("-")
     raw = token[1:] if neg else token
@@ -249,7 +298,7 @@ def term(token):
     if key in ("id", "card", "shares-files", "shares-path") and value.lower() == "@selection":
         return Term(key, value, neg, False, None, None, selection=True)
     value = value.removeprefix('"').removesuffix('"').replace(r'\"', '"').replace("\\\\", "\\")
-    if not value or (sep and not key and not raw.startswith('"')):
+    if not value or (key == "word" and not value.strip()) or (sep and not key and not raw.startswith('"')):
         raise QueryError(f"Complete “{token}”. See query --fields or use Ctrl+Space in the reader.")
     present = key == "has"
     if present:
@@ -267,7 +316,7 @@ def term(token):
     if fmt in SCALARS:
         test = compare(fmt, folded)
     elif fmt == "text":
-        pattern = re.compile(re.escape(value), re.I)
+        pattern = _WholeWord(value) if key == "word" else re.compile(re.escape(value), re.I)
         test = pattern.search
     elif fmt == "revision":
         def test(v):
@@ -370,9 +419,9 @@ class Query:
             raise QueryError("Unexpected closing parenthesis.")
         if not self.terms and not self.sort:
             raise QueryError("Enter a query or choose a filter.")
-        words = [t.value for t in self.terms if t.pattern and not t.negative]
-        if words:
-            self.pattern = re.compile("|".join(map(re.escape, words)), re.I)
+        patterns = [t.pattern for t in self.terms if t.pattern and not t.negative]
+        if patterns:
+            self.pattern = patterns[0] if len(patterns) == 1 else _Highlights(patterns)
         # Offer extra result types only for deliberate searches for those records.
         for t in self.terms:
             if t.key == "type" and not t.negative:
@@ -480,7 +529,7 @@ class Row:
 
     def match(self, t, now, comparisons):
         """Only known, applicable text can be treated as an empty string."""
-        key = t.key
+        key = "" if t.key == "word" else t.key
         if key and (self.kind not in FIELDS[key].types or key in self.unknown):
             return None
         if t.selection:
@@ -507,12 +556,17 @@ class Row:
         if key == "id" and ":" in t.value:
             values = [f"{self.values['project']}:{self.values['id']}"]
         passages = self.passages.get(key, ())
-        if t.present:
-            return (4, None, None) if bool(values or any(p.text for p in passages)) != t.negative else None
         if not key:
             values = [self.values["id"], self.record.label, self.record.title]
             passages = self.passages["body"]
-        elif not values and not passages and FIELDS[key].format != "text":
+        if key == "callout":
+            for kind, (p, start) in zip(values, self.spans.get(key, ())):
+                if t.present or t.test(kind):
+                    return None if t.negative else (0, p, (start, start + len(kind)))
+            return (4, None, None) if t.negative else None
+        if t.present:
+            return (4, None, None) if bool(values or any(p.text for p in passages)) != t.negative else None
+        if key and not values and not passages and FIELDS[key].format != "text":
             return None
         for i, v in enumerate(values):
             if t.test(v.date() if isinstance(v, datetime) else v):
