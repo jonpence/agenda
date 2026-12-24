@@ -354,8 +354,15 @@ def commands(sub_parser):
     p.add_argument("operation", choices=["add", "list"])
     p.add_argument("name", nargs="?")
     command("migrate", "import an idle legacy mailbox without switching listeners").add_argument("--dry-run", action="store_true")
-    for name in ("bind", "unbind", "register", "pending", "seen"):
-        p = command(name, "manage local pull notifications for an office participant")
+    notifications = {
+        "bind": "route an inbox's notices to a local subscriber",
+        "unbind": "stop routing an inbox's notices to that subscriber",
+        "register": "route a sent request's follow-ups and answers to a local subscriber",
+        "pending": "list or wait for a subscriber's unseen notices in this project",
+        "seen": "acknowledge handled notices by their id from pending",
+    }
+    for name, summary in notifications.items():
+        p = command(name, summary)
         p.add_argument("--subscriber", required=True)
         if name in ("bind", "unbind"):
             p.add_argument("address")

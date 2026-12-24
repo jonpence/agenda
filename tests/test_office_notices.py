@@ -11,6 +11,21 @@ from agenda.office_notices import Notices
 from agenda.office_store import OfficeError, Store
 
 
+def test_office_help_distinguishes_inbox_request_and_notice_routing(capsys):
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main(["office", "--help"])
+    assert exit_info.value.code == 0
+    lines = capsys.readouterr().out.splitlines()
+    summaries = {}
+    for name, words in {"bind": ("inbox", "subscriber"), "unbind": ("stop", "inbox"),
+                        "register": ("request", "subscriber"), "pending": ("wait", "unseen"),
+                        "seen": ("acknowledge", "id", "pending")}.items():
+        summary, = (line.split(None, 1)[1] for line in lines if line.split()[:1] == [name])
+        assert all(word in summary for word in words)
+        summaries[name] = summary
+    assert len(set(summaries.values())) == len(summaries)
+
+
 @pytest.fixture
 def board(tmp_path):
     store = Store(tmp_path / "office", create=True)
