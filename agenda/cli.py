@@ -26,7 +26,8 @@ from collections import defaultdict
 from contextlib import contextmanager, nullcontext
 from functools import cached_property
 
-from . import branch_claims, overlap, publication, reviews, state
+from . import branch_claims, card_filters, overlap, publication, reviews, state
+from .card_filters import STATUSES, related_cards
 from .office_store import OfficeError
 
 FENCE = "+++"
@@ -54,8 +55,6 @@ FOREIGN_RECORDS = "The decision records it named are "
 UNSETTLED = "Not settled"
 SETTLED = "Settled by"
 NOTE_FIELDS = ["id", "title", "created", "author", "cards", "pinned", "handoff"]
-# active: someone is working on it (not closed: it still blocks what depends on it); moved: a stub `move` left
-STATUSES = ("open", "active", "waiting", "done", "dropped", "moved")
 HUMAN_CHECK = "Human check"
 SECTIONS = ("Description", "Acceptance criteria", "Notes")
 DEFAULT_PRIORITIES = {1: "now", 2: "soon", 3: "normal", 4: "later", 5: "someday"}
@@ -465,12 +464,12 @@ class Item:
     @property
     def open(self):
         """Unfinished cards retain their names and block dependent cards."""
-        return self.workable or self.status == "waiting"
+        return card_filters.unfinished(self.status)
 
     @property
     def workable(self):
         """The card itself still has work for an agent."""
-        return self.status in ("open", "active")
+        return self.status in card_filters.WORKABLE
 
     def section(self, name):
         return dict(split_sections(self.body)).get(name, "")
@@ -583,29 +582,6 @@ def exception_problem(depends, accepted):
     for ident in accepted:
         if depends.count(ident) != 1:
             return f"accept_waiting requires {ident} exactly once in depends"
-
-
-def related_cards(cards, focus=None):
-    """Map each visible card to its direct neighbours. List and show need only one card's results."""
-    fields = (("depends", "it depends on", "depends on it"),
-              ("found", "found while working on it", "found during it"),
-              ("relates", "relates", "relates"))
-    result = {key: {} for key in (cards if focus is None else (focus,))}
-    incoming = defaultdict(dict)
-    for source, data in cards.items():
-        for field, forward, reverse in fields:
-            for target in data.get(field, ()):
-                if source == target or target not in cards:
-                    continue
-                if source in result:
-                    result[source].setdefault(target, forward)
-                if target in result:
-                    incoming[target].setdefault(source, reverse)
-    # Show the card's own reasons first, even if another card names it for a different reason.
-    for target, peers in incoming.items():
-        for source, reason in peers.items():
-            result[target].setdefault(source, reason)
-    return result
 
 
 class Backlog:
@@ -1468,11 +1444,14 @@ def select_cards(backlog, *, status=None, kinds=None, max_priority=None):
     """The shared list filters. No status selects unfinished work, 'any' includes closed cards."""
     cards = list(backlog.cards.values())
     if status != "any":
-        cards = [c for c in cards if (c.status == status if status else c.open)]
+        matches_status = card_filters.one_of((status,)) if status else card_filters.unfinished
+        cards = [c for c in cards if matches_status(c.status)]
     if kinds:
-        cards = [c for c in cards if c.kind in kinds]
+        matches_kind = card_filters.one_of(kinds)
+        cards = [c for c in cards if matches_kind(c.kind)]
     if max_priority:
-        cards = [c for c in cards if c.priority <= max_priority]
+        within_priority = card_filters.comparison("<=", max_priority)
+        cards = [c for c in cards if within_priority(c.priority)]
     return cards
 
 
@@ -4449,7 +4428,8 @@ def build(prog=None):
     p.add_argument("--kind", nargs="+", metavar="K", help="only these kinds")
     p.add_argument("--max-priority", type=int, metavar="N", help="only priority N or more urgent")
     p.add_argument("--next", action="store_true", help="only cards marked do-this-next")
-    p.add_argument("--file", nargs="+", metavar="GLOB", help="only cards whose files match (a glob or a substring)")
+    p.add_argument("--file", nargs="+", metavar="GLOB",
+                   help="match a file substring or system glob (* can span folders). Use query path: for a subtree")
     p.add_argument("--relates", metavar="ID", help="depends, found or relates in either direction (query linked:ID)")
     p.add_argument("--found", metavar="ID", help="only cards found while working on ID")
     p.add_argument("--decision", metavar="ID", help="only cards that name this decision record (0039)")

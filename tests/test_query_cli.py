@@ -57,6 +57,96 @@ def test_order_limit_identity_and_unavailable_sources(reader_command, organizati
     assert records(organization) == before
 
 
+def test_list_and_query_select_the_same_cards_in_the_same_scope(reader_command, organization):
+    run = reader_command
+    root = organization["compiler"] / "todo"
+    with (root / "todo.toml").open("a", encoding="utf8") as f:
+        f.write('\n[kinds.Dec]\nname = "choice"\nagent = false\n[decisions]\npath = "records"\n')
+    (root / "records").mkdir()
+    (root / "records/0001-paper.md").write_text("# Paper\n")
+    run("new", "T", "Print", "--next", "--found", "T-1", "--decisions", "0001", "--priority", "2",
+        "--date", "2025-01-02", "--files", "src/print.py", output=False)
+    run("new", "T", "Bind", "--priority", "2", "--date", "2025-01-01", output=False)
+    run("new", "T", "Proof", "--priority", "1", "--date", "2025-01-03", output=False)
+    run("new", "Dec", "Paper", "--priority", "3", "--date", "2025-01-04", output=False)
+    run("edit", "T-1", "--status", "done", output=False)
+    run("edit", "T-3", "--status", "active", output=False)
+    run("wait-for-check", "T-4", "--steps", "Check the proof", output=False)
+
+    def listing(*args):
+        return [c["id"] for c in run("list", *args)]
+
+    def compare(args, expression, expected):
+        results = run("query", expression)["results"]
+        assert sorted(listing(*args)) == sorted(r["id"] for r in results) == sorted(expected)
+
+    unfinished = ["T-4", "T-3", "T-2", "Dec-1"]
+    assert listing() == unfinished
+    assert listing("--sort", "date") == ["T-3", "T-2", "T-4", "Dec-1"]
+    assert listing("--sort", "id") == ["Dec-1", "T-2", "T-3", "T-4"]
+    compare([], "status:open OR status:active OR status:waiting", unfinished)
+    compare(["--all"], "type:card", [*unfinished, "T-1"])
+    compare(["--status", "open"], "status:open", ["T-2", "Dec-1"])
+    compare(["--status", "done"], "status:done", ["T-1"])
+    compare(["--all", "--kind", "Dec"], "kind:Dec", ["Dec-1"])
+    assert [c["id"] for c in Reader(root).cards(kinds="Dec")] == ["Dec-1"]
+    compare(["--all", "--kind", "T", "Dec"], "kind:T OR kind:Dec", [*unfinished, "T-1"])
+    compare(["--all", "--max-priority", "2"], "priority:<=2", ["T-2", "T-3", "T-4"])
+    for option, term in [
+        (["--next"], "next:yes"), (["--decision", "0001"], "decision:0001"),
+        (["--found", "T-1"], "found:T-1"), (["--file", "src/print.py"], "file:src/print.py"),
+        (["--relates", "T-1"], "linked:T-1"),
+    ]:
+        compare(["--all", *option], term, ["T-2"])
+    compare(["--status", "open", "--kind", "T", "--next", "--max-priority", "2", "--decision", "0001"],
+            "status:open kind:T next:yes priority:<=2 decision:0001", ["T-2"])
+
+
+def test_list_keeps_its_local_patterns_and_reports_bad_targets_even_with_no_candidates(
+        reader_command, organization, capsys):
+    run = reader_command
+    root = organization["compiler"] / "todo"
+    with (root / "todo.toml").open("a", encoding="utf8") as f:
+        f.write('\n[decisions]\npath = "records"\n')
+    (root / "records").mkdir()
+    run("new", "T", "Print proof", "--files", "src/layout/print.py", output=False)
+    for option, pattern, expression in [
+        ("--file", "layout", "file:layout"),
+        ("--file", "src/*.py", "file:src/*.py"),
+        ("--grep", "^print.*proof$", 'title:"^print.*proof$"'),
+    ]:
+        assert [c["id"] for c in run("list", option, pattern)] == ["T-2"]
+        assert not run("query", expression)["results"]
+    assert not run("list", "--kind", "t")
+    assert run("query", "kind:t path:src/layout")["results"][0]["id"] == "T-2"
+    for option, target, error, term in [
+        ("--relates", "T-99", "no card or annotation 'T-99'", "linked:T-99"),
+        ("--found", "T-99", "no card or annotation 'T-99'", "found:T-99"),
+        ("--decision", "0099", "no such record", "decision:0099"),
+    ]:
+        assert cli.main(["list", "--dir", str(root), "--status", "done", option, target]) == 2
+        assert error in capsys.readouterr().err
+        assert not run("query", term)["results"]
+
+
+def test_local_list_never_builds_a_search_index_or_reads_other_sources(reader_command, monkeypatch):
+    from agenda import mail, office_cards, reviews
+    from agenda.search import SearchIndex
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Local list reached outside the backlog")
+
+    reader_command("new", "T", "Print", "--found", "T-1", "--next", output=False)
+    monkeypatch.setattr(SearchIndex, "__init__", unexpected)
+    monkeypatch.setattr(Reader, "__init__", unexpected)
+    monkeypatch.setattr(office_cards.Reader, "__init__", unexpected)
+    monkeypatch.setattr(mail.Mailbox, "read", unexpected)
+    monkeypatch.setattr(reviews, "load", unexpected)
+    monkeypatch.setattr(cli.Backlog, "records", unexpected)
+    rows = reader_command("list", "--kind", "T", "--max-priority", "3", "--next", "--relates", "T-1", "--found", "T-1")
+    assert [c["id"] for c in rows] == ["T-2"]
+
+
 def test_linked_follows_list_in_both_directions_without_changing_relates(reader_command, organization):
     run = reader_command
     run("new", "T", "Centre", "--relates", "T-1", output=False)

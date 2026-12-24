@@ -7,7 +7,7 @@ from heapq import merge
 import re
 import unicodedata
 
-from . import mail
+from . import card_filters, mail
 from .references import SECTION_PREFIX
 
 
@@ -76,7 +76,7 @@ field("linking-card", CARD + DECISION, "Qualified ID of an unfinished card linki
 field("linking-decision", CARD + DECISION, "Qualified ID of a decision linking here")
 field("name", CARD, "Short card name")
 field("kind", CARD, "Card kind")
-field("status", CARD, "Card status", choices=("open", "active", "waiting", "done", "dropped", "moved"))
+field("status", CARD, "Card status", choices=card_filters.STATUSES)
 field("priority", CARD, "Priority, lowest number first", "number")
 field("size", CARD, "Estimated size")
 field("needs", CARD, "Work needed", choices=("design", "routine"))
@@ -179,9 +179,7 @@ def compare(fmt, raw):
             raise QueryError("Put the lower end of the range first.")
         return lambda v: a <= v <= b
     op, value = re.fullmatch(r"(<=|>=|<|>|=)?(.*)", raw).groups()
-    n = scalar(fmt, value)
-    return {"<=": lambda v: v <= n, ">=": lambda v: v >= n, "<": lambda v: v < n,
-            ">": lambda v: v > n, "=": lambda v: v == n}[op or "="]
+    return card_filters.comparison(op or "=", scalar(fmt, value))
 
 
 def lookup(key, *, qualified=False):
@@ -325,8 +323,7 @@ def term(token):
     elif key in ("file", "path"):
         test = file_test(key, folded)
     else:
-        def test(v):
-            return str(v).casefold() == folded
+        test = card_filters.one_of((value,), ignore_case=True)
     return Term(key, value, neg, False, test, pattern)
 
 

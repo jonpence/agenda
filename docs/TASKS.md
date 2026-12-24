@@ -429,6 +429,54 @@ written files in `applied` and conflicts in `edited`. `status` exits 0 for all
 four states. A blocked install, update or preview exits 1 and explains why in
 `blocked`. Invalid arguments, an unreadable receipt and I/O errors exit 2.
 
+### From list to query
+
+Use `list` for a quick view of one backlog. Use `query` to combine conditions,
+save a search or include other projects. For example, these select the same
+cards in a single backlog.
+
+```sh
+agenda list --status open --kind T --max-priority 2 --next
+agenda query 'status:open kind:T priority:<=2 next:yes'
+```
+
+**Match the scope first.** By default `list` includes unfinished work.
+A query can also return closed cards and other kinds of records. Start
+with one of these expressions and add the filters below.
+
+| List scope | Query expression |
+| --- | --- |
+| `list` | `(status:open OR status:active OR status:waiting)` |
+| `list --status open` | `status:open` |
+| `list --all` or `list --status any` | `type:card` |
+
+| List filter | Query term | Meaning |
+| --- | --- | --- |
+| `--kind T D` | `(kind:T OR kind:D)` | Either kind. Use the configured spelling in `list`. Search ignores case. |
+| `--max-priority 2` | `priority:<=2` | Priority 2 or more urgent. Use a positive limit. For compatibility, zero disables the list limit. |
+| `--next` | `next:yes` | The stored marker, even if the card is blocked. |
+| `--decision 0001` | `decision:0001` | Cards that cite this decision. Keep the leading zeros. |
+| `--found T-1` | `found:T-1` | Cards discovered while working on T-1. |
+| `--relates T-1` | `linked:T-1` | Direct neighbours in either direction through dependencies, discoveries or related cards. |
+
+The last three list filters check that the target exists locally. A query
+can search for an ID without resolving it first. With `--office`, `list`
+shows one project and `query` searches connected projects. Add `project:press`
+to restrict results and qualify references such as `linked:press:T-1` to
+specify the target project.
+
+**Files and text need a choice.** `list --file layout` matches a substring.
+List also accepts system globs, so `--file 'src/*.py'` includes
+`src/layout/print.py`. In a query, use `file:src/*.py` for one level,
+`file:src/**/*.py` for all levels or `path:src/layout` for a subtree.
+Search checks relative declarations, ignores case and treats both slash
+styles alike. `list --grep` uses a case-insensitive Python regular expression
+on titles and card bodies. Search terms such as `title:proof` match literal text.
+
+Keep using `list` when scripts expect its order or JSON array. It sorts by
+priority, then oldest first, then ID. Queries rank matches unless you specify
+a sort and return an object with a `results` array.
+
 ### Search fields and saved queries
 
 Run `agenda query` with a quoted expression, saved name or several named queries. Use `--dir` to

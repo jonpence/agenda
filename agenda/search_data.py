@@ -3,7 +3,7 @@ from collections import defaultdict
 from dataclasses import replace
 from pathlib import PureWindowsPath
 
-from . import branch_claims, cli, reviews
+from . import branch_claims, card_filters, cli, reviews
 from .query import Row, timestamp
 from .workload import DESK
 
@@ -173,7 +173,7 @@ def link_rows(index):
     """Reverse edges are derived only after all visible records have been indexed."""
     cards = {row.record.label: row for row in index.rows if row.kind == "card"}
     live = {r.record.source: r.record.label for r in cards.values()
-            if r.values["status"] in ("open", "active", "waiting")}
+            if card_filters.unfinished(r.values["status"])}
     decisions = {r.record.source: r.record.label for r in index.rows if r.kind == "decision"}
     # A missing checkout can reference any project. Missing annotations also hide office links.
     incomplete = bool(index.unavailable_projects)
@@ -184,7 +184,7 @@ def link_rows(index):
     else:
         # Join on qualified labels. Only same-project links also match a bare ID.
         values = {label: row.values for label, row in cards.items()}
-        for label, peers in cli.related_cards(values).items():
+        for label, peers in card_filters.related_cards(values).items():
             project = values[label]["project"]
             ids = (values[peer]["id"] if values[peer]["project"] == project else peer for peer in sorted(peers))
             values[label]["linked"] = refs(project, ids)
@@ -205,7 +205,7 @@ def link_rows(index):
                 card.values.setdefault("mail", []).append(hit.source.id)
     for row in cards.values():
         data = row.values
-        if data["status"] in ("open", "active", "waiting"):
+        if card_filters.unfinished(data["status"]):
             qualified = {ref for ref in data["blocker"] if ":" in ref}
             if len(qualified) == 1:
                 counts[next(iter(qualified))] += 1
