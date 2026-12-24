@@ -20,6 +20,7 @@ def test_discovery_without_a_backlog_or_gui(capsys):
     assert fields["priority"]["sortable"] and not fields["title"]["sortable"]
     assert fields["ready"]["selectable"] and fields["blocker"]["multiple"]
     assert not fields["body"]["selectable"] and not fields["shares-files"]["selectable"]
+    assert fields["linked"]["multiple"] and fields["linked"]["selectable"]
     assert fields["ready"]["choices"] == ["yes", "no"]
     assert fields["path"]["types"] == ["card", "review"]
     assert fields["file"]["format"] == "value"
@@ -54,6 +55,60 @@ def test_order_limit_identity_and_unavailable_sources(reader_command, organizati
     assert r"Print \| preview" in output and output.index("T-2") < output.index("T-1")
     assert "1 of 2 matches" in run("query", query, "--limit", "1", output=False)
     assert records(organization) == before
+
+
+def test_linked_follows_list_in_both_directions_without_changing_relates(reader_command, organization):
+    run = reader_command
+    run("new", "T", "Centre", "--relates", "T-1", output=False)
+    run("new", "T", "Follow-up", "--relates", "T-2", output=False)
+    run("new", "T", "Requires both", "--depends", "T-2", "--relates", "T-2", output=False)
+    run("new", "T", "Discovery", "--found", "T-2", output=False)
+    run("new", "T", "Indirect", "--depends", "T-3", "--description", "See T-2", output=False)
+    run("new", "T", "Only mentions T-2", output=False)
+    run("edit", "T-1", "--status", "done", output=False)
+
+    def ids(query):
+        return sorted(r["id"] for r in run("query", query)["results"])
+
+    for card in ("T-1", "T-2", "T-3", "T-4", "T-5"):
+        expected = sorted(c["id"] for c in run("list", "--all", "--relates", card))
+        assert ids(f"linked:{card}") == ids(f"linked:compiler:{card}") == expected
+    assert ids("linked:T-2") == ["T-1", "T-3", "T-4", "T-5"]
+    assert ids("relates:T-2") == ["T-3", "T-4"]
+    assert ids("depends:T-2") == ["T-4"]
+    assert ids("found:T-2") == ["T-5"]
+    assert ids("type:card -has:linked") == ["T-7"]
+    assert ids("type:card -linked:T-2") == ["T-2", "T-6"]
+    assert run("query", "id:T-7", "--show", "linked")["results"][0]["fields"]["linked"] == []
+    assert ids("linked:T-2 status:open") == sorted(c["id"] for c in run("list", "--relates", "T-2"))
+    saved = SavedSearches(Resolver(Reader(organization["compiler"] / "todo")))
+    saved.change("adjacent", query="linked:T-2")
+    assert ids("@adjacent status:done") == ["T-1"]
+
+
+def test_linked_keeps_office_edges_qualified_and_handles_partial_views(reader_command, organization):
+    run = reader_command
+    run("office", "init", "studio")
+    for name in ("compiler", "library", "editor"):
+        run("office", "join", "studio", "--as", name, at=name)
+    run("new", "T", "Local", "--found", "T-1", output=False)
+    run("office", "link", "studio", "T-1", "library:T-1")
+    run("office", "link", "studio", "T-1", "editor:T-1", "--depends")
+
+    def rows(query):
+        return {r["label"]: r["fields"]["linked"] for r in
+                run("query", query, "--office", "studio", "--show", "linked")["results"]}
+
+    assert rows("linked:T-1") == {"compiler:T-2": ["compiler:T-1"]}
+    assert rows("linked:compiler:T-1") == {
+        "compiler:T-2": ["compiler:T-1"], "library:T-1": ["compiler:T-1"], "editor:T-1": ["compiler:T-1"]}
+    assert rows("linked:library:T-1") == rows("linked:editor:T-1") == {
+        "compiler:T-1": ["compiler:T-2", "editor:T-1", "library:T-1"]}
+    assert not rows("depends:compiler:T-1")
+    assert not run("query", "linked:library:T-1")["results"]
+    organization["editor"].rename(organization["editor"].with_name("offline"))
+    assert not rows("-has:linked OR -linked:editor:T-1")
+    assert rows("id:compiler:T-1") == {"compiler:T-1": None}
 
 
 def test_saved_searches_follow_the_reader_mailbox(reader_command, organization):

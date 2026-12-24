@@ -282,7 +282,7 @@ is replaced (`agenda edit N-4 --no-pin`). Annotations are never deleted: they ar
 |---|---|
 | `pick [--kind K...] [-n N] [--brief] [--blocked] [--any-kind] [--active] [--routine] [--claim [--who NAME]]` | The most urgent eligible card (priority 1 first), excluding waiting cards, oldest first among equals, leaving out cards blocked by an open dependency and kinds with `agent = false`; printed in full with what follows it. `-n` lists the top N instead. Cards someone is working on are left out too, and named in a last line (`--active` includes them). `--claim [--who NAME]` takes the card picked (5.4). |
 | `next [--show] [--brief]` | Start a session: the last handoff, then the cards marked next, most urgent first (the card itself when there is one; with none marked, the card `pick` would give), then the pinned annotations and those naming the cards. With more than five marked, it says so: the mark means "start here", so keep it on a few and unmark the rest (`edit ID... --no-next`; `pick` still finds them by priority). |
-| `show ID... [--brief]` | A card (or an annotation) in full, its related cards (depends, depended on, relates; both ways), the decision records it names (each with its title, path and what it left open; 3.1) and the annotations naming it; a handoff naming it is one line, its id, date and title, since it names every card of its session and would repeat under each (`show N-<n>` prints it). `--brief` includes the first paragraph, criteria and pending human check. Reviewed cards include a review summary (5.9). |
+| `show ID... [--brief]` | A card (or an annotation) in full, its related cards (depends, found and relates in both directions), the decision records it names (each with its title, path and what it left open; 3.1) and the annotations naming it; a handoff naming it is one line, its id, date and title, since it names every card of its session and would repeat under each (`show N-<n>` prints it). `--brief` includes the first paragraph, criteria and pending human check. Reviewed cards include a review summary (5.9). |
 | `list [--all \| --status S] [--kind K...] [--max-priority N] [--next] [--file GLOB...] [--relates ID] [--found ID] [--decision ID] [--grep REGEX] [--sort priority\|date\|id]` | One line per card: id (and name, 3), marks (`*` next, `~` active, `w` waiting for a human check, `b` blocked, `x` done, `-` dropped, `>` moved), priority, created, size, title. Default: the cards not closed (open, active and waiting) by priority, then oldest. |
 | `query EXPR [--office NAME] [--limit N] [--groups] [--show FIELDS]` | [Search records and visible correspondence](#search-fields-and-saved-queries). Use `--fields` or `--saved` for discovery. |
 | `batch EXPR [--office NAME] [--limit N] [--strategy priority\|throughput] [--include ID]... [--exclude ID]...` | [Propose file-compatible cards](#search-fields-and-saved-queries) without changing cards or claims. |
@@ -646,7 +646,7 @@ card's body and an annotation's body are searched separately.
 | Cards and decisions | `live-backlinks`, `decision-backlinks`, `linking-card`, `linking-decision`, `links-to` |
 | Card details | `name`, `kind`, `status`, `priority`, `size`, `needs`, `started`, `done`, `claimant`, `file`, `path`, `verdict`, `description`, `criteria`, `notes`, `check` |
 | Card history | `edited`, `since-edit`, `edit-state`, `decision-drift`, `changed-decision` |
-| Card links and workload | `depends`, `accept-waiting`, `at-risk`, `blocker`, `relates`, `found`, `decision`, `mail`, `review`, `desk`, `next`, `ready`, `claimed`, `blocked`, `unblocks`, `stale` |
+| Card links and workload | `depends`, `accept-waiting`, `at-risk`, `blocker`, `relates`, `linked`, `found`, `decision`, `mail`, `review`, `desk`, `next`, `ready`, `claimed`, `blocked`, `unblocks`, `stale` |
 | File comparisons | `shares-files`, `shares-path`, `overlaps`, `conflicts`, `unscoped` |
 | Decision record | `heading`, `unsettled`, `cited-by` |
 | Annotation | `card`, `author`, `pinned`, `handoff` |
@@ -655,6 +655,26 @@ card's body and an annotation's body are searched separately.
 | Message or thread | `role` |
 | Thread or request | `messages` |
 | Thread | `rounds` |
+
+**Which cards are directly connected?** Suppose T-2 lists T-1 in
+`relates` and T-3 lists T-2. Then `relates:T-2` finds T-3 and
+`linked:T-2` finds both T-1 and T-3. The latter follows `depends`,
+`found` and `relates` in either direction. Each neighbour appears once.
+Agenda stops after one step and ignores mentions in the text.
+
+In a single backlog, `agenda query 'linked:T-2'` and
+`agenda list --all --relates T-2` select the same cards. To match the
+default unfinished list, use
+`linked:T-2 (status:open OR status:active OR status:waiting)`.
+Use `--show linked` for the qualified neighbours of each result, or
+`type:card -has:linked` to find cards with no direct connections.
+
+In an office, a bare ID matches within each result's own project.
+Use `agenda query 'linked:press:T-2' --office studio` to include direct
+office dependencies and links across projects. Office links are mutual,
+so both endpoints also match `relates` with the other endpoint's qualified ID.
+If a project or its relationship data is unavailable, Agenda treats
+`linked` as unknown, even for a search for cards with no connections.
 
 **Who links here?** `backlinks` counts individual incoming links. For a card
 or decision, `live-backlinks` counts distinct open, active and waiting cards,

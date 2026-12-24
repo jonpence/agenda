@@ -205,6 +205,7 @@ agenda query 'ready:yes conflicts:0 unscoped:0 sort:priority,-unblocks'
 agenda query '@revisit'
 agenda query '@reconsider' --show stale,changed-decision
 agenda query 'type:card live-backlinks:>0 sort:-live-backlinks' --show live-backlinks,linking-card
+agenda query 'linked:T-1' --show status,linked
 agenda query 'type:decision links-to:press:T-1'
 agenda query 'type:card word:"red ink" -word:sample'
 agenda query '(@checks OR @findings) age:>1w sort:created'
@@ -214,6 +215,12 @@ agenda query --fields
 agenda query --saved --office studio
 agenda query '@morning' --office studio --format json
 ```
+
+Use `linked:T-1` to find direct connections through `depends`, `found` or
+`relates` in either direction. In a single backlog this finds the same cards
+as `agenda list --all --relates T-1`. Use `relates:T-1` for cards that name
+T-1 in their own `relates` field. In an office, qualify the target to include
+cross-project connections, for example `linked:press:T-1`.
 
 To find warnings, try `agenda query 'callout:warning OR callout:caution'`.
 Callout searches use the optional [Markdown parser](docs/TASKS.md#search-fields-and-saved-queries).

@@ -177,8 +177,19 @@ def link_rows(index):
     decisions = {r.record.source: r.record.label for r in index.rows if r.kind == "decision"}
     # A missing checkout can reference any project. Missing annotations also hide office links.
     incomplete = bool(index.unavailable_projects)
+    missing_links = incomplete or any("relates" in r.unknown for r in cards.values())
+    if missing_links:
+        for row in cards.values():
+            row.unknown += ("linked",)
+    else:
+        # Join on qualified labels. Only same-project links also match a bare ID.
+        values = {label: row.values for label, row in cards.items()}
+        for label, peers in cli.related_cards(values).items():
+            project = values[label]["project"]
+            ids = (values[peer]["id"] if values[peer]["project"] == project else peer for peer in sorted(peers))
+            values[label]["linked"] = refs(project, ids)
     sources = (
-        ("live-backlinks", "linking-card", live, incomplete or any("relates" in r.unknown for r in cards.values())),
+        ("live-backlinks", "linking-card", live, missing_links),
         ("decision-backlinks", "linking-decision", decisions, incomplete or index.missing_decisions),
     )
     outgoing = defaultdict(list)

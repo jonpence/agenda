@@ -583,6 +583,29 @@ def exception_problem(depends, accepted):
             return f"accept_waiting requires {ident} exactly once in depends"
 
 
+def related_cards(cards, focus=None):
+    """Map each visible card to its direct neighbours. List and show need only one card's results."""
+    fields = (("depends", "it depends on", "depends on it"),
+              ("found", "found while working on it", "found during it"),
+              ("relates", "relates", "relates"))
+    result = {key: {} for key in (cards if focus is None else (focus,))}
+    incoming = defaultdict(dict)
+    for source, data in cards.items():
+        for field, forward, reverse in fields:
+            for target in data.get(field, ()):
+                if source == target or target not in cards:
+                    continue
+                if source in result:
+                    result[source].setdefault(target, forward)
+                if target in result:
+                    incoming[target].setdefault(source, reverse)
+    # Show the card's own reasons first, even if another card names it for a different reason.
+    for target, peers in incoming.items():
+        for source, reason in peers.items():
+            result[target].setdefault(source, reason)
+    return result
+
+
 class Backlog:
     def __init__(self, root):
         self.root = os.path.abspath(root)
@@ -830,21 +853,8 @@ class Backlog:
 
     def related(self, c):
         """[(card, how)] for every card linked to `c`, either way."""
-        out = {}
-        for d in c.depends:
-            out.setdefault(d, "it depends on")
-        for r in c.found:
-            out.setdefault(r, "found while working on it")
-        for r in c.relates:
-            out.setdefault(r, "relates")
-        for other in self.cards.values():
-            if c.id in other.depends:
-                out.setdefault(other.id, "depends on it")
-            elif c.id in other.found:
-                out.setdefault(other.id, "found during it")
-            elif c.id in other.relates:
-                out.setdefault(other.id, "relates")
-        return [(self.cards[i], how) for i, how in out.items() if i in self.cards and i != c.id]
+        links = related_cards({key: card.meta for key, card in self.cards.items()}, c.id)
+        return [(self.cards[i], how) for i, how in links[c.id].items()]
 
     def notes_for(self, ident):
         return [n for n in self.notes.values() if ident in n.cards]
@@ -4433,7 +4443,7 @@ def build(prog=None):
     p.add_argument("--max-priority", type=int, metavar="N", help="only priority N or more urgent")
     p.add_argument("--next", action="store_true", help="only cards marked do-this-next")
     p.add_argument("--file", nargs="+", metavar="GLOB", help="only cards whose files match (a glob or a substring)")
-    p.add_argument("--relates", metavar="ID", help="only cards linked to ID, either way")
+    p.add_argument("--relates", metavar="ID", help="depends, found or relates in either direction (query linked:ID)")
     p.add_argument("--found", metavar="ID", help="only cards found while working on ID")
     p.add_argument("--decision", metavar="ID", help="only cards that name this decision record (0039)")
     p.add_argument("--grep", metavar="REGEX", help="only cards whose title or text matches (a Python regex, "
