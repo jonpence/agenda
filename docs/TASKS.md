@@ -300,6 +300,7 @@ is replaced (`agenda edit N-4 --no-pin`). Annotations are never deleted: they ar
 | `notes [ID] [--full]` | The annotations, pinned first, or those naming a card. |
 | `decisions [--open]` | Every decision record: id, how many open cards name it, title, path, what it left open; `--open` only what is still open, less the lines since settled (5.5). |
 | `skill path` | Print the directory of the [bundled agent skill](../agenda/skills/agenda/SKILL.md) for this CLI installation. The command needs no backlog and changes no settings. |
+| `skill status` / `skill install` / `skill update` | [Inspect or refresh a skill copy](#installing-the-agent-skill). Choose `--agent codex`, `--agent claude` or `--dest DIR`. Preview writes with `--dry-run`. |
 | `office` | Connect projects to an optional local Post Office (5.10). |
 | `office next NAME [--project ALIAS] [--all]` | [Find the next turn across projects](#whose-turn-is-it). |
 | `mail` | Send and answer requests in a local mailbox shared across worktrees (5.8). |
@@ -351,6 +352,56 @@ non-ASCII character is already a `?` when it arrives.
   head, finding states and unresolved IDs. `review ID --format json` includes the
   underlying `events` and per-round `coverage` as well.
 - Machine defaults without typing them (environment variables): `AGENDA_COLOR` and `AGENDA_FORMAT` (an option given wins).
+
+### Installing the agent skill
+
+`agenda skill path` prints the original directory in this installation.
+Use `agenda skill status`, `install` or `update` with exactly one destination.
+These commands work outside a backlog. They never change an agent's settings.
+
+| Option | Directory containing `SKILL.md` |
+|---|---|
+| `--agent codex` | `~/.agents/skills/agenda` in the [Codex user skills directory](https://learn.chatgpt.com/docs/build-skills) |
+| `--agent claude` | `~/.claude/skills/agenda` in the [Claude Code personal skills directory](https://code.claude.com/docs/en/skills) |
+| `--dest DIR` | Exactly `DIR`. Use this for a custom location or a project copy. |
+
+```bash
+agenda skill install --dest ./tools/skills/agenda --dry-run
+agenda skill install --dest ./tools/skills/agenda
+agenda skill status --dest ./tools/skills/agenda --format json
+agenda skill update --dest ./tools/skills/agenda --dry-run
+```
+
+`status` and both `--dry-run` previews write nothing. The report shows
+the destination, the bundled revision and the last recorded installation.
+The revision identifies the contents, so a change to a guide is visible even
+when the Agenda version stays the same. A real install or update reports
+what it wrote and the resulting status.
+
+| Status | What to do |
+|---|---|
+| `missing` | Use `install` to create the copy or resume a partial first install. |
+| `current` | The guides match the bundle. For a matching manual copy, run `install` once to record its revision. |
+| `outdated` | Run `update` to match this CLI's bundle. Check which CLI you are using first if you have several versions. |
+| `edited` | Compare the listed files with the originals under `agenda skill path`. Keep local changes in a separate copy or reconcile them before retrying. |
+
+`install` also refreshes existing copies. `update` refuses a missing copy.
+Agenda checks the entire copy first. A deleted managed file, a local edit or
+a conflicting file in an unrecorded copy blocks all changes. Unrelated files
+stay in place. Choose a regular directory and regular files for the copy.
+Agenda refuses links at the target, its references directory or managed files.
+
+Agenda keeps file hashes in `.agenda-skill.json` and uses a persistent
+`.agenda-skill.json.lock` file to serialize writers. It replaces each changed
+file individually, publishing the entry after the guides and the receipt last.
+If interrupted, repeat the command with the same CLI. Agenda accepts files
+matching either the previous receipt or this bundle and leaves other edits
+alone. A reader during an update can see a mix of revisions until it finishes.
+
+Use `--format json` for scripts. The report lists proposed files in `changes`,
+written files in `applied` and conflicts in `edited`. `status` exits 0 for all
+four states. A blocked install, update or preview exits 1 and explains why in
+`blocked`. Invalid arguments, an unreadable receipt and I/O errors exit 2.
 
 ### Search fields and saved queries
 

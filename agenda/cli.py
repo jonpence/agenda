@@ -4337,13 +4337,6 @@ def _mail_commands(sub_parser):
     command("threads", "list threads and their requests for a card").add_argument("card", metavar="CARD")
 
 
-def cmd_skill_path(a):
-    folder = os.path.join(os.path.dirname(os.path.abspath(__file__)), "skills", "agenda")
-    if not os.path.isfile(os.path.join(folder, "SKILL.md")):
-        raise TodoError("This installation is missing the bundled Agenda skill.")
-    print(folder)
-
-
 def cmd_query(a):
     from .query_cli import run
     return run(a)
@@ -4381,11 +4374,8 @@ def build(prog=None):
     ap = argparse.ArgumentParser(prog=prog, description=description, epilog=epilog, formatter_class=HelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True, metavar="<command>")
 
-    skill = sub.add_parser("skill", help="locate the optional Agenda agent skill")
-    actions = skill.add_subparsers(required=True)
-    path = actions.add_parser("path", help="print the installed skill directory",
-                              description="Print the directory containing SKILL.md. No backlog is required.")
-    path.set_defaults(func=cmd_skill_path)
+    from . import skill
+    skill.commands(sub)
 
     p = sub_parser("query", "search cards, decisions, reviews and visible mail",
                    'Run a reader search without a window. Quote the expression as one argument, for example '

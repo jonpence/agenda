@@ -50,10 +50,21 @@ No state migration is needed for that upgrade. Joining an office is a separate s
 ### Optional agent skill
 
 Run `agenda skill path` to locate the [bundled skill](agenda/skills/agenda/SKILL.md).
-Point an agent at the `SKILL.md` in that directory. It links to short guides
-for cards, reviews and Post Office notices. If your agent expects a copy,
-keep the entire directory together and refresh the copy when upgrading Agenda.
-The command works outside a repository and leaves agent settings alone.
+The skill links to short guides for cards, reviews and Post Office notices.
+You can point an agent at that directory or install a separate copy.
+For example, preview the files before installing for Codex.
+
+```bash
+agenda skill install --agent codex --dry-run
+agenda skill install --agent codex
+agenda skill status --agent codex
+agenda skill update --agent codex
+```
+
+Use `--agent claude` for Claude Code or `--dest DIR` for the exact folder
+that should contain `SKILL.md`. Upgrading Agenda leaves these copies alone.
+Run `update` when ready. If you edited a guide, Agenda lists the affected
+files and leaves the entire copy alone. See [skill updates and recovery](docs/TASKS.md#installing-the-agent-skill).
 
 ### Upgrade an existing Git backlog
 
