@@ -302,6 +302,7 @@ is replaced (`agenda edit N-4 --no-pin`). Annotations are never deleted: they ar
 | `office` | Connect projects to an optional local Post Office (5.10). |
 | `office next NAME [--project ALIAS] [--all]` | [Find the next turn across projects](#whose-turn-is-it). |
 | `mail` | Send and answer requests in a local mailbox shared across worktrees (5.8). |
+| `stale --decisions [--all]`, `stale --diff ID` | Check cited records or inspect one card's decision diff (5.7). |
 | `stale [--all] [--min-lines N]` | Open cards whose files changed since the card was last edited (5.7). |
 | `state [--dry-run] [--from-home DIR]... [--floor ID]... [--repair]` | Preview or write counters and live claims for a Git backlog (5.6). |
 | `check [--branches]` | Validate human checks and review events (5.9). Add `--branches` to detect conflicting IDs across worktrees and refs (5.6). Every card and annotation must be well formed. Front matter parses, the id matches the file, kind and priority are known, dates are `YYYY-MM-DD`, closed cards have a done date, links name real cards, a name has its form and no two open cards share one (3), `decisions` names records that are there in a backlog with a `[decisions]` table whose folder exists and has no id twice, and an open card's text names no record its `decisions` does not (3.1); a record no card names is fine. Exit 1 on a problem. |
@@ -619,6 +620,7 @@ card's body and an annotation's body are searched separately.
 | --- | --- |
 | All, where recorded | `type`, `project`, `id`, `title`, `body`, `created`, `activity`, `age`, `idle`, `mentions`, `backlinks` |
 | Card details | `name`, `kind`, `status`, `priority`, `size`, `needs`, `started`, `done`, `claimant`, `file`, `path`, `verdict`, `description`, `criteria`, `notes`, `check` |
+| Card history | `edited`, `since-edit`, `edit-state`, `decision-drift`, `changed-decision` |
 | Card links and workload | `depends`, `accept-waiting`, `at-risk`, `blocker`, `relates`, `found`, `decision`, `mail`, `review`, `desk`, `next`, `ready`, `claimed`, `blocked`, `unblocks`, `stale` |
 | File comparisons | `shares-files`, `shares-path`, `overlaps`, `conflicts`, `unscoped` |
 | Decision record | `heading`, `unsettled`, `cited-by` |
@@ -649,6 +651,26 @@ cards on demand. Run the query again after editing a working file.
 Card activity uses the latest recorded creation, start, completion, live
 claim, annotation or review time. Mail activity uses the latest visible
 letter in the selected unit. A decision without a recorded date has no age.
+
+**Card history.** Agenda reads Git history on demand, once per project for
+all the queries in an invocation. Cards need no declared source files.
+`edited:>=2026-01-01` compares the UTC date of the last commit that changed
+the card. `sort:edited` puts the oldest commit first. `edited:>30d` is
+shorthand for `since-edit:>30d`. Use `--show since-edit` for elapsed seconds
+or `--show edited` for the timestamp. A later review or annotation can
+change `idle` without changing `edited`.
+
+`edit-state:modified` finds tracked cards with staged or unstaged changes.
+The previous commit still supplies the timestamp. A clean card has state
+`clean`, a new card has state `uncommitted` and an unavailable comparison
+has state `unknown`. A new card has no edit time yet. Agenda never uses file
+timestamps for this. Shallow history cannot establish a reliable baseline.
+
+`decision-drift:yes` finds cards with a changed citation. Use
+`changed-decision:0001` for a particular record or `--show changed-decision`
+for an array of IDs. A known change counts even if another citation is
+unavailable. With only incomplete evidence, neither `yes` nor `no` matches.
+A card with no citations has no drift. See section 5.7 for the comparison.
 
 **Missing values and order.** A negative text match includes empty text.
 For example, `-notes:merged` finds cards with no notes as well as cards
@@ -1060,6 +1082,23 @@ from the card's last commit to the working tree; commits, to `HEAD`. Editing the
 again and is still right) starts the count again. `show` and `pick` print the same as a line on a stale card. It is
 advisory and never part of `check`: whether a change matters is a judgement. JSON: each card's `id`, `base`,
 `date`, `paths`, `gone` (`{path: "deleted" | "moved to ..."}`), `lines`, `files`, `commits` and `stale`.
+
+**Decision changes.** Run `agenda stale --decisions` to check open cards
+with a `decisions` field. Agenda compares each cited ID in the working tree
+with the record at the card's last commit. The report identifies edits,
+moves and deletions. One changed line counts. Reverting the text at the
+same path clears the warning. Agenda ignores line ending differences and
+a UTF-8 byte order mark. `--min-lines` and the existing `stale:yes` query
+apply only to source changes.
+
+Use `--all` to include unchanged citations. Use `agenda stale --diff T-3`
+to see the unified diff for one card, including a closed card. A move
+alone has no text diff. The JSON reports include the baseline commit,
+`decision_drift`, changed IDs and paths, and any unavailable IDs.
+Agenda reports unavailable evidence for missing history, ambiguous current
+records and files it cannot read as small, local UTF-8 text (up to 256 KiB).
+The text views of `show` and `pick` point to the diff when they detect a
+change. No check edits a card or changes its status.
 
 ### 5.8 Correspondence between worktrees
 

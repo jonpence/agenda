@@ -149,13 +149,13 @@ def problems(root, cards):
             yield f"{card}: {exc}"
 
 
-def git_bytes(root, *args):
+def git_bytes(root, *args, data=None):
     """Use only objects available locally, including in partial clones."""
     env = dict(os.environ, GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="", GIT_NO_REPLACE_OBJECTS="1",
                GIT_TERMINAL_PROMPT="0", GIT_OPTIONAL_LOCKS="0")
     try:
         p = subprocess.run(["git", "-C", root, *args], timeout=20, capture_output=True, env=env,
-                           stdin=subprocess.DEVNULL)
+                           input=data, stdin=subprocess.DEVNULL if data is None else None)
     except (OSError, subprocess.SubprocessError):
         return None
     return p.stdout if p.returncode == 0 else None

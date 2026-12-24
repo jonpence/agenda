@@ -46,6 +46,7 @@ class Reader:
     @_source_errors()
     def __init__(self, root, *, office=None):
         self._reviews = {}
+        self._git_views = {}
         self._local = cli.Backlog(root)
         if self._local.problems or any(Path(c.path).stem != c.id for c in self._local.cards.values()):
             raise SourceUnavailable("Check the local backlog for invalid card files")
@@ -172,22 +173,43 @@ class Reader:
                     office_links=self._projects.relations(node) if self._projects else [],
                     notes=[cli.note_json(n) for n in backlog.notes_for(item.id)])
 
-    def stale_cards(self, stop=None):
-        """Use the CLI's Git reports. Leave uncommitted and unmeasurable cards unknown."""
+    def _history(self, field, stop):
+        from . import decision_drift
+
         result = {}
         for alias, project in self.project_ids().items():
+            if stop and stop.is_set():
+                return {}
             try:
                 with _source_errors():
                     backlog = self._backlog(self._project(alias))
-                    view = cli.GitView(backlog)
-                    for item in backlog.cards.values():
+                    if project not in self._git_views:
+                        self._git_views[project] = cli.GitView(backlog)
+                    view = self._git_views[project]
+                    cards = backlog.cards.values()
+                    if field == "drift":
+                        reports = decision_drift.compare(view, cards)
+                        result.update({(project, key): value for key, value in reports.items()})
+                        continue
+                    for item in cards:
                         if stop and stop.is_set():
                             return {}
-                        if item.open and (report := view.report(item)):
+                        if field == "edit":
+                            result[project, item.id] = view.history.edit(item)
+                        elif item.open and (report := view.report(item)):
                             result[project, item.id] = report["stale"]
             except SourceUnavailable:
                 continue
         return result
+
+    def stale_cards(self, stop=None):
+        return self._history("stale", stop)
+
+    def card_edits(self, stop=None):
+        return self._history("edit", stop)
+
+    def decision_changes(self, stop=None):
+        return self._history("drift", stop)
 
     @_read
     def review_events(self, reference):

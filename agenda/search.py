@@ -7,7 +7,7 @@ import re
 
 from . import cli, mail, search_data
 from .overlap import Overlaps
-from .query import FIELDS, QueryError, matching
+from .query import DRIFT_FIELDS, EDIT_FIELDS, FIELDS, HISTORY_FIELDS, QueryError, matching, timestamp
 from .saved_searches import resolve
 from .reader import MissingRecord, SourceUnavailable
 from .references import Destination, SECTION_PREFIX, SectionError
@@ -70,6 +70,7 @@ class Hit:
     sort_labels: tuple[str, ...] = ()
     result_id: str = ""
     sort_values: tuple[tuple[str, object], ...] = ()
+    decision_diff: bool = False
 
     @property
     def sort_label(self):
@@ -154,6 +155,7 @@ class SearchIndex:
         self.records = []
         self.rows = []
         self.stale_loaded = False
+        self.edits = self.drift = None
         self.notes = set()
         self.links = defaultdict(lambda: defaultdict(list))
         self.unavailable = set()
@@ -291,6 +293,11 @@ class SearchIndex:
                            and r.kind == hit.kind.lower() and r.values["id"] == hit.result_id), None)
         if not record:
             return None
+        if hit.decision_diff:
+            report = (self.drift or {}).get((source.project, source.id))
+            if not report or not report.changes:
+                return None
+            return Preview(record.title, report.diff(), caption=f"Decision changes since {report.base[:7]}")
         if record.kind == "Thread" and not hit.result_id:
             return Preview(record.detail, record.title)
         if hit.source.section:
@@ -343,15 +350,30 @@ class SearchIndex:
         if missing - {"mail"} or ("mail" in missing and self.resolver.reader.mail_identity()):
             # An offline project can also affect other projects' references and counts.
             return seen | previous
-        if query.needs_stale:
+        fields = query.history_fields
+        if fields & (EDIT_FIELDS | DRIFT_FIELDS):
+            uncertain = {r.record.source for r in self.rows if r.kind == "card" and fields.intersection(r.unknown)}
+            seen |= {key for key in previous if key[0] in uncertain}
+        if "stale" in fields:
             # An unavailable Git comparison is unknown, not a change in status.
             seen |= {key for key in previous if key[1] == "Card" and (key[0].project, key[0].id) not in self.stale}
         return seen
 
-    def load_stale(self, stop=None):
-        """Potentially many Git comparisons. The GUI runs this on a worker."""
-        self.stale = self.resolver.reader.stale_cards(stop)
-        self.stale_loaded = True
+    def needs_history(self, fields):
+        return (("stale" in fields and not self.stale_loaded)
+                or (bool(fields & EDIT_FIELDS) and self.edits is None)
+                or (bool(fields & DRIFT_FIELDS) and self.drift is None))
+
+    def load_history(self, fields, stop=None):
+        """The GUI loads only requested comparisons on a worker. The owner applies them to rows."""
+        reader = self.resolver.reader
+        if "stale" in fields and not self.stale_loaded:
+            self.stale = reader.stale_cards(stop)
+            self.stale_loaded = True
+        if fields & EDIT_FIELDS and self.edits is None:
+            self.edits = reader.card_edits(stop)
+        if fields & DRIFT_FIELDS and self.drift is None:
+            self.drift = reader.decision_changes(stop)
 
     @cached_property
     def card_rows(self):
@@ -460,26 +482,46 @@ class SearchIndex:
     def prepare_fields(self, fields):
         if any(key in FILE_COUNTS for key in fields):
             _ = self.overlaps
-        needs_stale = "stale" in fields
-        if needs_stale and not self.stale_loaded:
-            self.load_stale()
+        fields = set(fields)
+        self.load_history(fields)
+        if not fields.intersection(HISTORY_FIELDS) and "mail" not in self.unavailable:
+            return
         for row in self.rows:
-            if row.kind == "card":
-                if needs_stale:
-                    stale = self.stale.get((row.record.source.project, row.record.source.id))
-                    if stale is None:
-                        row.unknown += ("stale",) if "stale" not in row.unknown else ()
-                    else:
-                        row.values["stale"] = search_data.flag(stale)
-                if "mail" in self.unavailable and "mail" not in row.unknown:
-                    row.unknown += ("mail",)
+            if row.kind != "card":
+                continue
+            key = row.record.source.project, row.record.source.id
+            unknown = set()
+            if "stale" in fields:
+                stale = self.stale.get(key)
+                if stale is None:
+                    unknown.add("stale")
+                else:
+                    row.values["stale"] = search_data.flag(stale)
+            if fields & EDIT_FIELDS:
+                edited, state = self.edits.get(key, (None, "unknown"))
+                row.values["edit-state"] = state
+                row.values["edited"] = timestamp(edited)
+                if state == "unknown" and not row.values["edited"]:
+                    unknown.update(("edited", "since-edit"))
+            if fields & DRIFT_FIELDS:
+                report = self.drift.get(key)
+                if report is None or report.drift is None:
+                    unknown.update(DRIFT_FIELDS)
+                else:
+                    row.values["decision-drift"] = search_data.flag(report.drift)
+                    row.values["changed-decision"] = [change.ident for change in report.changes]
+            if "mail" in self.unavailable:
+                unknown.add("mail")
+            if unknown:
+                row.unknown += tuple(sorted(unknown.difference(row.unknown)))
 
     def run(self, query, now=None, *, arrivals=(), selected=None):
         if query.literal is not None:
             return self.literal(query.literal)
         if not self.resolver.office and any(t.key in ("direction", "waiting") for t in query.terms):
             raise QueryError("Standalone mail has no project sides. Try answered:no or to: instead.")
-        self.prepare_fields(("stale",) if query.needs_stale else ())
+        fields = query.history_fields
+        self.prepare_fields(fields)
         hits = []
         def unseen(row):
             return result_identity(row.record.source, row.kind.capitalize(), result_id(row)) in arrivals
@@ -496,6 +538,14 @@ class SearchIndex:
             if row.kind == "card" and not passage and row.values["desk"][0] == "yes":
                 labels = {"check": "Ready to try", "decision": "Decision"}
                 hit = replace(hit, snippet="   ·   ".join(labels[v] for v in row.values["desk"][1:]))
+            if row.kind == "card" and not passage:
+                if fields & DRIFT_FIELDS and row.values.get("decision-drift") == "yes":
+                    report = self.drift[record.source.project, record.source.id]
+                    hit = replace(hit, decision_diff=True, snippet="Decisions  ·  " + report.summary())
+                elif fields & EDIT_FIELDS:
+                    edited = row.values.get("edited")
+                    when = f"Last edit {edited.date()}  ·  " if edited else ""
+                    hit = replace(hit, snippet=when + row.values["edit-state"])
             ident = result_id(row)
             labels = tuple(v.label for v in values if v.label)
             # The gold dot already represents unseen. Never export window state.

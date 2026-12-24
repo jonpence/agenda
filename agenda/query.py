@@ -21,6 +21,9 @@ NOTE = ("annotation",)
 DECISION = ("decision",)
 BOOL = ("yes", "no")
 SCALARS = ("date", "number", "duration")
+EDIT_FIELDS = frozenset(("edited", "since-edit", "edit-state"))
+DRIFT_FIELDS = frozenset(("decision-drift", "changed-decision"))
+HISTORY_FIELDS = EDIT_FIELDS | DRIFT_FIELDS | {"stale"}
 
 
 @dataclass(frozen=True)
@@ -67,6 +70,11 @@ field("status", CARD, "Card status", choices=("open", "active", "waiting", "done
 field("priority", CARD, "Priority, lowest number first", "number")
 field("size", CARD, "Estimated size")
 field("needs", CARD, "Work needed", choices=("design", "routine"))
+field("edited", CARD, "Last committed card edit in UTC (date or time since, e.g. >30d)", "date")
+field("since-edit", CARD, "Time since the last committed card edit", "duration")
+field("edit-state", CARD, "Local card changes relative to HEAD", choices=("clean", "modified", "uncommitted", "unknown"))
+field("decision-drift", CARD, "A cited decision changed since the last card commit", "bool")
+field("changed-decision", CARD, "ID of a cited decision that changed")
 field("started", CARD, "Date started", "date")
 field("done", CARD, "Completion date", "date")
 field("claimant", CARD, "Live claimant")
@@ -249,6 +257,8 @@ def term(token):
     if field and field.choices and folded not in field.choices:
         raise QueryError(f"Invalid {key} “{value}”. Try {field.hint}.")
     pattern = None
+    if key == "edited" and re.search(r"\d[smhdw]$", folded):
+        key, fmt = "since-edit", "duration"
     if fmt in SCALARS:
         test = compare(fmt, folded)
     elif fmt == "text":
@@ -370,8 +380,9 @@ class Query:
         return any(t.selection for t in self.terms)
 
     @property
-    def needs_stale(self):
-        return any(t.key == "stale" for t in self.terms) or any(k.lstrip("-") == "stale" for k in self.sort)
+    def history_fields(self):
+        keys = {t.key for t in self.terms} | {k.lstrip("-") for k in self.sort}
+        return keys & HISTORY_FIELDS
 
     def _parse(self, depth=0):
         if depth > 24:
@@ -455,8 +466,8 @@ class Row:
     def values_for(self, key, now):
         if key in self.unknown:
             return []
-        if key in ("age", "idle"):
-            value = self.values.get("created" if key == "age" else "activity")
+        if key in ("age", "idle", "since-edit"):
+            value = self.values.get({"age": "created", "idle": "activity", "since-edit": "edited"}[key])
             return [(now - value).total_seconds()] if value else []
         raw = self.values.get("file" if key == "path" else key)
         items = raw if isinstance(raw, (tuple, list, set)) else [raw]

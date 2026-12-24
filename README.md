@@ -602,7 +602,20 @@ T-3 orders-api ~  P2  2026-12-19        Add the orders endpoint
                   since 2026-12-19 (19b3056): 80 lines in 1 file(s); 1 commit(s)
 ```
 
-It is advisory and needs git. Editing the card, even to note that it is still right, starts the count again.
+Git starts the count again when you commit a card edit. Reviews and annotations
+can keep a discussion active even when the instructions have stayed the same.
+
+```sh
+agenda query 'status:open edited:>30d idle:<3d sort:edited' --show edited,edit-state
+agenda query 'decision-drift:yes' --show changed-decision
+agenda stale --decisions
+agenda stale --diff T-3
+```
+
+The first search finds open cards with an old committed edit and recent
+activity. The second finds cards whose cited decisions changed, even by
+one line. Use the last command to see exactly what changed for a card.
+Both checks are advisory. Agenda leaves the cards untouched.
 
 ## 5. Configuration
 

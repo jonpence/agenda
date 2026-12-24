@@ -1221,6 +1221,12 @@ def show_card(B, c, brief=False, skip_notes=(), git=None):
     stale = stale_line(git, c) if c.open else None
     if stale:
         out.append(P(stale, "yellow"))
+    if git and c.open and c.decisions:
+        from .decision_drift import compare
+        report = compare(git, [c])[c.id]
+        if report.changes:
+            out.append(P(f"Decision changes since {report.base[:7]}: {report.summary()} "
+                         f"(`{HOST.name} stale --diff {c.id}`)", "yellow"))
     out.append("")
     if brief:
         desc = (c.section("Description") or c.body).split("\n\n")[0].split("\n")
@@ -3467,7 +3473,7 @@ class GitView:
 
     def __init__(self, B):
         self.B, self.top = B, git_of(B)[0]
-        self.prefix, self._tracked, self._bases, self._then = "", None, None, {}
+        self.prefix, self._tracked, self._then = "", None, {}
         if self.top:
             rel = os.path.relpath(os.path.realpath(B.root), os.path.realpath(self.top)).replace("\\", "/")
             self.prefix = "" if rel == "." else rel + "/"
@@ -3493,18 +3499,15 @@ class GitView:
             self._tracked = self._index(_git(self.top, "ls-files") or "")
         return self._tracked
 
+    @cached_property
+    def history(self):
+        from .card_history import History
+        return History(self.top, self.prefix)
+
     def base(self, c):
-        """(commit, date) of the last commit that changed card c's file, or None when it was never committed."""
-        if self._bases is None:
-            self._bases = {}
-            log = _git(self.top, "log", "--format=\x01%H %cs", "--name-only", "--", self.prefix or ".") or ""
-            commit = None
-            for ln in log.splitlines():
-                if ln.startswith("\x01"):
-                    commit = tuple(ln[1:].split(" ", 1))
-                elif ln.strip() and commit:
-                    self._bases.setdefault(ln.strip(), commit)
-        return self._bases.get(self.prefix + os.path.basename(c.path))
+        """Keep the committer's calendar date for the existing stale report."""
+        if revision := self.history.revisions.get(self.history.path(c)):
+            return revision[0], revision[1][:10]
 
     def card_paths(self, c, base=None):
         """The paths (from the top, / separators) of what card c names, in order: files and folders, those that
@@ -3606,9 +3609,48 @@ def stale_line(G, c):
             f"(`{HOST.name} stale`)")
 
 
+def _decision_report(view, args):
+    from .decision_drift import compare
+    backlog = view.B
+    if args.diff:
+        card = backlog.cards.get(args.diff)
+        if card is None:
+            raise TodoError(f"Expected a card ID, got {args.diff!r}")
+        cards = [card]
+    else:
+        cards = sorted((c for c in backlog.cards.values() if c.open and c.decisions), key=backlog.sort_key)
+    reports = compare(view, cards)
+    rows = []
+    for card in cards:
+        report = reports[card.id]
+        if not (args.diff or args.all or report.changes or report.unknown):
+            continue
+        rows.append(dict(id=card.id, base=report.base, decision_drift=report.drift, unavailable=report.unknown,
+                         changes=[dict(id=c.ident, reason=c.reason, before=c.old_path, after=c.new_path)
+                                  for c in report.changes]))
+        if args.diff:
+            rows[-1]["diff"] = report.diff()
+    if FMT == "json":
+        return print_json(rows)
+    for row in rows:
+        report = reports[row["id"]]
+        card = backlog.cards[row["id"]]
+        print(f"{P(card.id, 'bold')}  {card.title}")
+        since = f" since {report.base[:7]}" if report.base else ""
+        print(f"  Decisions{since}: " + (report.summary() or "no changes"))
+        if args.diff and row["diff"]:
+            print("".join(c if c.isprintable() or c in "\n\t" else "�" for c in row["diff"]))
+        elif report.changes:
+            print(f"  {HOST.name} stale --diff {row['id']}")
+    if not rows:
+        print("No changed citations on open cards.")
+
+
 def cmd_stale(a):
     B = _load(a)
     G = GitView(B)
+    if a.decisions or a.diff:
+        return _decision_report(G, a)
     if not G.top:
         raise TodoError(f"{B.root} is not in a git repository: stale counts changes since a card's last commit")
     cs = sorted((c for c in B.cards.values() if c.open), key=B.sort_key)
@@ -4593,6 +4635,9 @@ def build(prog=None):
     p.add_argument("--all", action="store_true", help="every open card that names files git has, stale or not")
     p.add_argument("--min-lines", type=int, default=STALE_LINES, metavar="N",
                    help=f"lines changed (added and deleted) that make a card stale (default {STALE_LINES})")
+    p.add_argument("--decisions", action="store_true",
+                   help="compare cited decisions separately, including one-line changes and unavailable records")
+    p.add_argument("--diff", metavar="ID", help="show the decision diff since this card's last commit")
     p.set_defaults(func=cmd_stale)
 
     p = sub_parser("check", "validate cards, annotations and review links (exit 1 on problems)")
