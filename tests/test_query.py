@@ -479,3 +479,135 @@ def test_staleness_is_lazy_and_unknown_is_not_no(organization, reader_command):
     assert index.find("file:proof.txt") and not index.stale_loaded
     assert [h.source.id for h in index.find("stale:yes")] == ["T-1"]
     assert not index.find("stale:no")
+
+
+def test_unseen_is_a_visit_sort_with_leftmost_precedence(organization, reader_command):
+    for name in ("Plates", "Folio", "Archive"):
+        reader_command("new", "T", name, output=False)
+    index = snapshot(organization)
+    for row in index.rows:
+        if row.kind == "card":
+            day = 1 if row.values["id"] in {"T-1", "T-3"} else 2
+            row.values["created"] = datetime(2026, 1, day, tzinfo=UTC)
+    arrivals = {hit.identity for hit in index.find("type:card") if hit.source.id in {"T-3", "T-4"}}
+
+    def ids(order, current=arrivals):
+        hits = index.run(Query("type:card sort:" + order), arrivals=current)
+        return [h.source.id for h in hits]
+
+    assert ids("unseen,created") == ["T-3", "T-4", "T-1", "T-2"]
+    assert ids("created,unseen") == ["T-3", "T-1", "T-4", "T-2"]
+    assert ids("-unseen,created") == ["T-1", "T-2", "T-3", "T-4"]
+    assert ids("unseen,created", ()) == ids("created") == ["T-1", "T-3", "T-2", "T-4"]
+    with pytest.raises(QueryError):
+        Query("unseen:yes")
+
+
+def test_compose_groups_sort_and_literal_names(organization, reader_command):
+    from agenda.saved_searches import resolve
+    reader_command("new", "T", "Blue paper", output=False)
+    reader_command("new", "T", "Green paper", output=False)
+    index = snapshot(organization)
+    resolver = index.resolver
+    store = SavedSearches(resolver)
+    store.change("colors", query="title:blue OR title:green sort:-id")
+    store.change("blue", query="Blue paper")
+    store.change("short", query="@colors -title:green sort:id")
+    store.change("all", query="(@short OR @colors OR @blue) sort:id")
+    assert resolve("@colors", resolver).sort == ["-id"]
+    assert resolve("@colors type:card", resolver).sort == []
+    assert [h.source.id for h in index.find("@colors -title:blue")] == ["T-3"]
+    assert [h.source.id for h in index.find("@ALL")] == ["T-2", "T-3"]
+    assert [h.source.id for h in index.find("@all sort:-id")] == ["T-3", "T-2"]
+    assert [h.source.id for h in index.find("@blue type:card")] == ["T-2"]
+    assert resolve("proof@example.invalid", resolver).literal == "proof@example.invalid"
+    assert resolve("literal: @missing", resolver).literal == "@missing"
+    mixed = resolve('(@blue OR "@missing") title:@missing proof@example.invalid', resolver)
+    assert [term.value for term in mixed.terms] == ["Blue paper", "@missing", "@missing", "proof@example.invalid"]
+    assert "@blue" in mixed.expression(extra="type:card") and "@blue" not in mixed.text
+    store.change("literal", query="literal: @blue")
+    assert resolve("@literal type:card", resolver).terms[0].value == "@blue"
+    with pytest.raises(QueryError, match="one sort"):
+        resolve("@all sort:id sort:priority", resolver)
+
+
+def test_compose_validates_graph_before_writing_and_on_read(organization):
+    from agenda import state
+    from agenda.saved_searches import resolve
+    resolver = snapshot(organization).resolver
+    store = SavedSearches(resolver)
+    store.change("base", query="type:card")
+    store.change("first", query="@base priority:1")
+    store.change("second", query="(@BASE OR @first)")
+    store.change("order", query="sort:created")
+    path = Path(store.path)
+    original = path.read_bytes()
+    for name, query, err in (("base", "@second", "cycle"), ("new", "type:card", "@first, @second"),
+                             (None, None, "@first, @second"), ("base", "@gone", "@gone"),
+                             ("base", "sort:id", "filter or text")):
+        with pytest.raises(QueryError, match=err):
+            store.change(name, query=query, previous=("base", "type:card"))
+        assert path.read_bytes() == original
+    with pytest.raises(QueryError, match="too large"):
+        store.change("big", query=" OR ".join(["@second"] * 40))
+    with pytest.raises(QueryError, match="filter or text"):
+        resolve("(@order OR @first)", resolver)
+    assert path.read_bytes() == original
+    for items, message in (({"x": "(@y)", "y": "(@x)"}, "cycle"),
+                           ({"x": "(@removed)"}, "@removed"),
+                           ({f"x{i}": f"(@x{i-1})" if i else "type:card" for i in range(13)}, "12 nested")):
+        state.write(store.path, {"queries": {k: "compose:v1 " + v for k, v in items.items()}})
+        broken = path.read_bytes()
+        with pytest.raises(QueryError, match=message):
+            store.read()
+        with pytest.raises(QueryError, match=message):
+            store.change("more", query="type:card")
+        assert path.read_bytes() == broken
+        assert resolve("type:card", resolver).terms[0].value == "card"
+
+
+def test_compose_preserves_preexisting_literal_names_and_fails_closed_in_plain_parser(organization):
+    from agenda import state
+    from agenda.saved_searches import resolve
+
+    resolver = snapshot(organization).resolver
+    store = SavedSearches(resolver)
+    old = {"mention": "ask @checks", "note": "type:card @checks", "ordinary": "type:decision"}
+    with state.locked(store.path):
+        state.write(store.path, {"queries": old})
+    assert resolve("@mention", resolver).literal == "ask @checks"
+    assert resolve("@note", resolver).terms[-1].value == "@checks"
+    assert state.read(store.path, "queries", dict) == old
+    store.change("urgent", query="@checks priority:1")
+    stored = state.read(store.path, "queries", dict)
+    assert stored["ordinary"] == old["ordinary"]
+    with pytest.raises(QueryError, match="compose"):
+        Query(stored["urgent"])
+    assert store.read()["urgent"] == "@checks priority:1"
+    assert resolve("@urgent", resolver).terms[0].key == "desk"
+    assert resolve("@mention", resolver).literal == "ask @checks"
+    assert resolve("@note", resolver).terms[-1].value == "@checks"
+
+
+def test_temporary_selection_cannot_be_saved_or_shadow_an_older_alias(organization):
+    from agenda import state
+    from agenda.saved_searches import resolve
+
+    index = snapshot(organization)
+    store = SavedSearches(index.resolver)
+    with pytest.raises(QueryError, match="only in the reader"):
+        index.run(resolve("@selection", index.resolver))
+    with pytest.raises(QueryError, match="reserved"):
+        store.change("selection", query="type:card")
+    for value in ("@selection", "@checks OR @selection", "type:request card:@selection", "-shares-files:@selection"):
+        with pytest.raises(QueryError, match="temporary"):
+            store.change("temporary", query=value)
+    assert not Path(store.path).exists()
+    with state.locked(store.path):
+        state.write(store.path, {"queries": {"selection": "type:card", "example": "card:@selection"}})
+    assert resolve("@selection", index.resolver).text == "type:card"
+    assert not resolve("@example", index.resolver).uses_selection
+    assert not resolve('title:"see card:@selection here"', index.resolver).uses_selection
+    assert resolve("id:@selection", index.resolver).uses_selection
+    store.change("renamed", query="type:card", previous=("selection", "type:card"))
+    assert resolve("@selection", index.resolver).uses_selection

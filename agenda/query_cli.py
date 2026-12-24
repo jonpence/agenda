@@ -1,15 +1,16 @@
 """Run the reader's search engine without importing the desktop interface."""
 from dataclasses import asdict
+from datetime import UTC, datetime
 import sys
 
 from . import cli, mail
 from .conversations import Conversations
 from .overlap import COVERAGE_NOTE
 from .planning import Plan
-from .query import FIELDS, Query, QueryError
+from .query import FIELDS, QueryError
 from .reader import Reader, SourceUnavailable
 from .references import Resolver, SECTION_PREFIX
-from .saved_searches import SavedSearches, alias
+from .saved_searches import SavedSearches, resolve
 from .search import SearchIndex, compares_files
 
 
@@ -37,12 +38,58 @@ def _table(headings, rows):
         print(cli.P(line, "bold") if not i else line)
 
 
+# Keep arrays stable even for a single reference or a review with one file.
+QUALIFIED = frozenset("mentions depends accept-waiting at-risk blocker relates found cited-by card origin".split())
+MULTIPLE = QUALIFIED.union("claimant file path decision verdict desk mail review revision inbox associated".split())
+
+
+def _show(args):
+    if getattr(args, "show", None) is None:
+        return ()
+    if args.saved or args.fields or args.groups:
+        raise QueryError("Use --show with individual query results.")
+    names = [s.strip().lower() for s in args.show.split(",")]
+    for i, key in enumerate(names):
+        if key not in FIELDS or not FIELDS[key].sortable:
+            raise QueryError(f"Cannot show {key!r}. Choose selectable columns from --fields.")
+        if key in names[:i]:
+            raise QueryError(f"Duplicate --show field {key!r}.")
+    return names
+
+
+def _value(row, key, now):
+    if row.kind not in FIELDS[key].types or key in row.unknown:
+        return None
+    values = row.values_for(key, now)
+    if key in QUALIFIED:
+        return list(dict.fromkeys(v for v in values if ":" in v))
+    if key in MULTIPLE:
+        return values
+    if not values:
+        return None
+    value = values[0]
+    if isinstance(value, datetime):
+        return value.isoformat()
+    if FIELDS[key].format == "bool":
+        return value == "yes"
+    return value
+
+
+def _display(value):
+    if isinstance(value, list):
+        return ", ".join(map(str, value)) or "—"
+    if isinstance(value, bool):
+        return "yes" if value else "no"
+    return "—" if value is None else str(value)
+
+
 def _fields():
     if cli.FMT == "json":
-        cli.print_json({key: dict(asdict(f), sortable=f.sortable) for key, f in FIELDS.items()})
+        cli.print_json({key: dict(asdict(f), sortable=f.sortable, selectable=f.sortable, multiple=key in MULTIPLE)
+                        for key, f in FIELDS.items()})
         return
-    _table(("field", "format", "sort", "applies to", "description"),
-           ((key, f.format, "yes" if f.sortable else "-", ", ".join(f.types), f.description)
+    _table(("field", "format", "sort", "show", "applies to", "description"),
+           ((key, f.format, "yes" if f.sortable else "-", "yes" if f.sortable else "-", ", ".join(f.types), f.description)
             for key, f in FIELDS.items()))
 
 
@@ -65,14 +112,15 @@ def _report(report):
             print(cli.P(_line(title), "bold") + "  " + _line(detail))
 
 
-def _results(index, query, args):
+def _results(index, query, args, show):
+    now = datetime.now(UTC)
     limit = args.limit
     if query.literal is not None and query.literal.lower().startswith(SECTION_PREFIX):
         hits, error = index.section_hits(query.literal)
         if not hits:
             raise QueryError(error)
     else:
-        hits = index.run(query)
+        hits = index.run(query, now)
         if not hits and query.direct and query.literal.lower().startswith(mail.MESSAGE_PREFIX):
             raise QueryError("Message link unavailable. Check the link and the selected mailbox.")
     if args.cmd == "batch":
@@ -94,6 +142,13 @@ def _results(index, query, args):
     if any(t.key == "heading" for t in query.terms) and any("heading" in row.unknown for row in index.rows):
         missing.add("decision headings")
     results = [_result(hit) for hit in hits[:limit]]
+    if show:
+        index.prepare_fields(show)
+        # A thread match belongs to the particular visible letter that matched.
+        rows = {(r.record.source, r.kind, r.values["id"]): r for r in index.rows}
+        for result, hit in zip(results, hits):
+            row = rows[hit.source.record, result["type"], result["id"]]
+            result["fields"] = {key: _value(row, key, now) for key in show}
     coverage = index.coverage if compares_files(query) else ()
     if cli.FMT == "json":
         data = dict(total=len(hits), results=results, unavailable=sorted(missing))
@@ -109,14 +164,15 @@ def _results(index, query, args):
     if missing:
         print("Unavailable: " + _line(", ".join(sorted(missing))), file=sys.stderr)
     if results:
-        sort = [key for key in query.sort if key.lstrip("-") != "relevance"]
-        headings = ["type", "record", *([", ".join(sort)] if sort else []), "title"]
+        sort = [key for key in query.sort if key.lstrip("-") not in ("relevance", "unseen")]
+        headings = ["type", "record", *(show or ([", ".join(sort)] if sort else [])), "title"]
         rows = []
         for row in results:
             label = row["label"]
             if row["type"] in ("review", "request", "thread", "message"):
                 label += " " + row["id"]
-            rows.append([row["type"], label, *([row["sort_label"]] if sort else []), row["title"]])
+            cells = [_display(row["fields"][key]) for key in show] if show else ([row["sort_label"]] if sort else [])
+            rows.append([row["type"], label, *cells, row["title"]])
         _table(headings, rows)
     if len(results) < len(hits):
         print(f"{len(results)} of {len(hits)} matches")
@@ -125,6 +181,7 @@ def _results(index, query, args):
 
 
 def _run(args):
+    show = _show(args)
     if args.limit is not None and (args.limit < 1 or args.fields or args.saved):
         raise QueryError("Use --limit with a query and a positive number.")
     if args.groups and (args.fields or args.saved):
@@ -140,25 +197,20 @@ def _run(args):
     except SourceUnavailable:
         conversations = None
     expression = (args.expression or "").strip()
-    if args.saved or expression.startswith("@"):
+    if args.saved:
         saved = SavedSearches(resolver).read()
-        if args.saved:
-            if cli.FMT == "json":
-                cli.print_json(saved)
-            else:
-                _table(("alias", "expression"), (("@" + k, v) for k, v in saved.items()))
-            return
-        name = alias(expression)
-        if name not in saved:
-            raise QueryError(f"Unknown saved search @{name}. Use --saved to list names in this scope.")
-        expression = saved[name]
+        if cli.FMT == "json":
+            cli.print_json(saved)
+        else:
+            _table(("alias", "expression"), (("@" + k, v) for k, v in saved.items()))
+        return
     if not expression:
         raise QueryError("Enter a query or choose --fields or --saved.")
-    query = Query(expression, resolver.search_projects)
+    query = resolve(expression, resolver)
     index = SearchIndex(resolver, conversations if conversations is not None else Conversations())
     if conversations is None:
         index.unavailable.add("mail")
-    return _results(index, query, args)
+    return _results(index, query, args, show)
 
 
 def run(args):

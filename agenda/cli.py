@@ -4329,17 +4329,18 @@ def build(prog=None):
                    '"-has:size" or "@morning". Use -- before literal '
                    'text beginning with a minus.')
     mode = p.add_mutually_exclusive_group(required=True)
-    mode.add_argument("expression", nargs="?", metavar="QUERY", help="literal text, a field expression or @name")
+    mode.add_argument("expression", nargs="?", metavar="QUERY", help="literal text, fields or saved searches, e.g. (@checks OR @findings) age:>1w")
     mode.add_argument("--fields", action="store_true", help="list fields, types and sorting support without a backlog")
     mode.add_argument("--saved", action="store_true", help="list saved searches for this participant and mailbox")
     p.add_argument("--limit", type=int, metavar="N", help="return the first N matches after sorting")
+    p.add_argument("--show", metavar="FIELDS", help="comma-separated result fields, e.g. size,needs,blocker")
     p.add_argument("--groups", action="store_true", help="inspect connected groups of matching cards and shared paths")
     p.set_defaults(func=cmd_query)
 
     p = sub_parser("batch", "propose file-compatible cards without claiming work",
                    "Propose ready cards in priority order or the query's explicit sort order. "
                    "Check ongoing work outside the results. Declared paths cannot guarantee independence.")
-    p.add_argument("expression", metavar="QUERY", help="a search expression or @name")
+    p.add_argument("expression", metavar="QUERY", help="a search expression including optional @names")
     p.add_argument("--limit", type=int, metavar="N", help="maximum cards in the proposal")
     p.add_argument("--strategy", choices=("priority", "throughput"), default="priority",
                    help="ranked greedy selection or maximize count within 10,000 search states")

@@ -284,7 +284,7 @@ is replaced (`agenda edit N-4 --no-pin`). Annotations are never deleted: they ar
 | `next [--show] [--brief]` | Start a session: the last handoff, then the cards marked next, most urgent first (the card itself when there is one; with none marked, the card `pick` would give), then the pinned annotations and those naming the cards. With more than five marked, it says so: the mark means "start here", so keep it on a few and unmark the rest (`edit ID... --no-next`; `pick` still finds them by priority). |
 | `show ID... [--brief]` | A card (or an annotation) in full, its related cards (depends, depended on, relates; both ways), the decision records it names (each with its title, path and what it left open; 3.1) and the annotations naming it; a handoff naming it is one line, its id, date and title, since it names every card of its session and would repeat under each (`show N-<n>` prints it). `--brief` includes the first paragraph, criteria and pending human check. Reviewed cards include a review summary (5.9). |
 | `list [--all \| --status S] [--kind K...] [--max-priority N] [--next] [--file GLOB...] [--relates ID] [--found ID] [--decision ID] [--grep REGEX] [--sort priority\|date\|id]` | One line per card: id (and name, 3), marks (`*` next, `~` active, `w` waiting for a human check, `b` blocked, `x` done, `-` dropped, `>` moved), priority, created, size, title. Default: the cards not closed (open, active and waiting) by priority, then oldest. |
-| `query EXPR [--office NAME] [--limit N] [--groups]` | [Search records and visible correspondence](#search-fields-and-saved-queries). Use `--fields` or `--saved` for discovery. |
+| `query EXPR [--office NAME] [--limit N] [--groups] [--show FIELDS]` | [Search records and visible correspondence](#search-fields-and-saved-queries). Use `--fields` or `--saved` for discovery. |
 | `batch EXPR [--office NAME] [--limit N] [--strategy priority\|throughput] [--include ID]... [--exclude ID]...` | [Propose file-compatible cards](#search-fields-and-saved-queries) without changing cards or claims. |
 | `new KIND TITLE [--name NAME] [--priority N] [--size S] [--needs routine\|design] [--description TEXT] [--accept TEXT]... [--depends ID...] [--accept-waiting ID...] [--relates ID...] [--found ID...\|none] [--decisions ID,...] [--files PATH...] [--note TEXT] [--next] [--date D] [--dry-run]` | A card with the next free id of the kind in the repository (5.6), and the card whose work found it (3). |
 | `new --from-file FILE [--dry-run]` | Many cards from a TOML file, linked by keys local to the file (5.1); `-` reads stdin. Checks the whole file first and writes nothing on any problem; prints each key with its new id. |
@@ -360,6 +360,9 @@ sends mail, marks a message seen, takes a claim or saves a definition.
 ```sh
 agenda query 'ready:yes sort:-unblocks,priority' --limit 5
 agenda query '@morning' --office studio --format json
+agenda query '(@checks OR @findings) age:>1w sort:created'
+agenda query '@unblock needs:routine sort:priority' --show size,needs,blocker
+agenda batch '@unblock needs:routine sort:-unblocks,priority' --limit 4
 agenda query '-has:size' --limit 5
 agenda query --format wide -- '-status:done'
 agenda query --saved --office studio
@@ -369,11 +372,38 @@ agenda query --fields --format json
 Negative fields work first. `agenda query '-has:size'`, `agenda query -- '-has:size'`
 and `agenda query 'query: -has:size'` are equivalent. Put options before `--`
 when searching for plain text that starts with a minus.
-Use `literal:` to search for a leading `@` as text. A saved name must stand
-alone. Use `--fields` anywhere to list
+
+**Combining saved searches.** Both commands expand whole, unquoted `@names`
+in the current scope. Each name acts as a group. In the example above the
+age filter applies to both checks and findings, and each match appears once.
+A name on its own keeps its sort. In a larger query, use one outer `sort:`
+to set the order. A saved search that contains only a sort or a direct link
+can only run on its own. Missing names, cycles and excessive expansion
+produce an error. Use at most 12 nested names, 256 tokens and 32,000
+characters after expansion.
+
+**Upgrading scripts.** Earlier saved searches keep their literal words.
+In a command, `Check @checks` now combines text with a saved search.
+Use `literal: Check @checks` for that exact phrase or `type:card "@checks"`
+for a literal word in a structured query. Addresses and field values like
+`title:@checks` stay text. Older clients can list saved combinations but
+may report an unknown `compose` field when running one. The reader's
+temporary selection is unavailable in the CLI. With no tab arrivals,
+all results tie on `sort:unseen`.
+
+Use `--fields` anywhere to list
 field descriptions, formats, applicable result types and sorting support.
 Its JSON maps field names to metadata including allowed choices.
 `--saved` maps names without the leading `@` to their expressions in JSON.
+
+**Choose columns.** `--show` replaces the sort caption with the fields listed
+in order, leaving the ordering and limit alone. See the show column in
+`--fields` (JSON `selectable` and `multiple`). Full text and comparison
+operators are excluded. JSON adds a `fields` object per result only on request,
+separate from `sort_values`. Flags are booleans, dates are ISO timestamps
+and durations are seconds. Lists stay arrays, even when empty, with linked
+cards qualified by project. Missing scalars, unavailable and inapplicable
+fields are null. As with search, file columns show relative paths only.
 
 **Results.** The default table clips long titles. Use `--format wide` for
 full titles or `--format markdown` for a table to paste. With `--format json`,

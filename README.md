@@ -203,10 +203,19 @@ agenda query 'status:open' --groups
 agenda batch 'status:open' --limit 4 --strategy throughput
 agenda query 'ready:yes conflicts:0 unscoped:0 sort:priority,-unblocks'
 agenda query '@revisit'
+agenda query '(@checks OR @findings) age:>1w sort:created'
+agenda query '@unblock needs:routine sort:priority' --show size,needs,blocker
+agenda batch '@unblock needs:routine sort:-unblocks,priority' --limit 4
 agenda query --fields
 agenda query --saved --office studio
 agenda query '@morning' --office studio --format json
 ```
+
+Both commands now expand saved names inside a query. A name on its own
+keeps its ordering. When combining searches, set the order with one outer
+`sort:`. Existing saved searches keep their meaning. If a script searches
+for text containing a whole `@name`, use `agenda query 'literal: Check @checks'`
+or quote that word in a structured query such as `type:card "@checks"`.
 
 Use `query --groups` to inspect shared paths in the results. `batch` checks
 for conflicts with ongoing work across the project and explains every

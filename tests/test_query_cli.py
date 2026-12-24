@@ -18,6 +18,8 @@ def test_discovery_without_a_backlog_or_gui(capsys):
     assert fields.keys() == FIELDS.keys()
     assert fields["priority"]["types"] == ["card"]
     assert fields["priority"]["sortable"] and not fields["title"]["sortable"]
+    assert fields["ready"]["selectable"] and fields["blocker"]["multiple"]
+    assert not fields["body"]["selectable"] and not fields["shares-files"]["selectable"]
     assert fields["ready"]["choices"] == ["yes", "no"]
     assert fields["path"]["types"] == ["card", "review"]
     assert fields["file"]["format"] == "value"
@@ -35,6 +37,8 @@ def test_order_limit_identity_and_unavailable_sources(reader_command, organizati
     query = "type:card sort:priority"
     data = run("query", query, "--limit", "1")
     assert data["total"] == 2 and data["unavailable"] == ["mail"]
+    assert run("query", "type:card sort:unseen,priority", "--limit", "1") == data
+    assert run("query", "type:card sort:priority,-unseen", "--limit", "1") == data
     row, = data["results"]
     assert (row["type"], row["id"], row["label"], row["sort_label"]) == ("card", "T-2", "compiler:T-2", "1")
     full, other = run("query", "type:card sort:-unblocks,priority,size,created,age")["results"]
@@ -62,9 +66,22 @@ def test_saved_searches_follow_the_reader_mailbox(reader_command, organization):
     assert run("query", "--saved") == saved.read()
     assert run("query", "@Morning") == run("query", "status:open")
     assert run("query", "@morning")["total"] == 1
+    saved.change("proofs", query="(@morning OR @checks) sort:id")
+    assert run("query", "@proofs type:card sort:id") == run("query", "status:open sort:id")
+    assert run("batch", "@proofs type:card") == run("batch", "status:open")
     assert run("query", "@morning", at="editor")["total"] == 0
     assert "@morning" in run("query", "--saved", output=False)
     assert "reply" not in run("query", "--saved")
+
+
+def test_inline_name_and_literal_escapes_in_cli(reader_command, organization):
+    run = reader_command
+    run("new", "T", "Check @checks", "--files", "proof", output=False)
+    assert run("query", "Check @checks")["total"] == 0
+    for text in ("literal: Check @checks", 'type:card "@checks"', "title:@checks"):
+        row, = run("query", text)["results"]
+        assert row["id"] == "T-2"
+    assert run("batch", "type:card @checks") == run("batch", "type:card desk:check")
 
 
 def test_unknown_prefix_and_standalone_display_name(reader_command, organization):
@@ -93,9 +110,16 @@ def test_private_opening_and_visible_thread_have_distinct_identities(reader_comm
 
     assert query("--saved")["reply"] == "type:request waiting:us sort:created"
     mail = query("@reply")
+    assert query("(@reply OR @reply) type:request sort:created") == mail
+    assert query("(@reply OR type:message) draft")["total"] == 0
     assert not mail["unavailable"]
     request, = mail["results"]
     assert request["id"] == entry and request["label"] == "compiler:T-1"
+    visible = run("query", "type:thread binding", *args, "--show", "from,card,messages,answered", at="editor")
+    assert hidden not in repr(visible)
+    assert visible["results"][0]["fields"]["card"] == ["compiler:T-1"]
+    assert visible["results"][0]["fields"]["messages"] == 2
+    assert visible["results"][0]["fields"]["from"] == "editor:main"
     data = query("type:thread binding")
     thread, = data["results"]
     assert thread["id"] == entry and thread["source_id"] == follow
@@ -231,3 +255,37 @@ def test_coverage_includes_unavailable_and_filtered_projects_without_exposing_pa
         assert not row["available"] and row["ongoing"] is None and row["claimed"] is None
     assert str(organization["compiler"].parent) not in repr(data)
     assert "Invalid claim" not in repr(data)
+
+
+def test_show_fields_with_mixed_rows_limit_literal_and_markdown(reader_command, organization):
+    run = reader_command
+    run("new", "T", "Fold", "--files", "a|b", "src/page", "--depends", "T-1", output=False)
+    run("annotate", "T-2", "--title", "Finish", "--note", "Gold leaf", output=False)
+    query = "type:card OR type:annotation sort:-id"
+    args = ("--show", "size,needs,blocker,blocked,file,created,age,overlaps,mail")
+    before = run("query", query)
+    after = run("query", query, *args)
+    a, b, note = [row.pop("fields") for row in after["results"]]
+    assert after == before
+    assert a["blocker"] == ["compiler:T-1"] and a["blocked"] is True
+    assert a["file"] == ["a|b", "src/page"] and a["overlaps"] == 0
+    assert a["created"].endswith("+00:00") and isinstance(a["age"], (float, int))
+    assert b["blocker"] == [] and b["size"] is b["mail"] is None
+    assert note["blocked"] is note["file"] is None
+    literal = run("query", "Fold", *args, "--limit", "1")
+    assert literal["results"][0]["fields"]["overlaps"] == 0
+    for fmt in ("table", "wide", "markdown"):
+        text = run("query", query, *args, "--format", fmt, "--limit", "1", output=False)
+        assert text.index("size") < text.index("needs") < text.index("blocker")
+        assert "1 of 3 matches" in text and "compiler:T-1" in text
+        if fmt == "markdown":
+            assert r"a\|b" in text
+
+
+def test_show_rejects_invalid_fields_and_modes(capsys):
+    for args in (["--fields"], ["--saved"], ["fold", "--groups"]):
+        assert cli.main(["query", *args, "--show", "size"]) == 2
+        assert "--show" in capsys.readouterr().err
+    for names in ("", ",", "size,Size", "size,", "not-a-field", "shares-files", "body"):
+        assert cli.main(["query", "fold", "--show", names]) == 2
+        assert "show" in capsys.readouterr().err

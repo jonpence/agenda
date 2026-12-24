@@ -7,7 +7,8 @@ import re
 
 from . import cli, mail, search_data
 from .overlap import Overlaps
-from .query import FIELDS, Query, QueryError, matching
+from .query import FIELDS, QueryError, matching
+from .saved_searches import resolve
 from .reader import MissingRecord, SourceUnavailable
 from .references import Destination, SECTION_PREFIX, SectionError
 
@@ -49,6 +50,8 @@ class Pin:
     row: int = 0
     scroll: int = 0
     alias: str | None = None
+    watched: Destination | None = None
+    original: str | None = None  # Display only. Match and edit the captured query.
 
 
 @dataclass(frozen=True)
@@ -64,16 +67,26 @@ class Hit:
     original: str | None = None
     target: Destination | None = None
     relation: str = ""
-    sort_label: str = ""
+    sort_labels: tuple[str, ...] = ()
     result_id: str = ""
     sort_values: tuple[tuple[str, object], ...] = ()
 
     @property
+    def sort_label(self):
+        return "  ·  ".join(self.sort_labels)
+
+    @property
     def identity(self):
-        # The first visible request can be both a thread and an individual message.
-        if self.result_id:
-            return replace(self.source, id=self.result_id), self.kind
-        return self.source, self.kind
+        return result_identity(self.source, self.kind, self.result_id)
+
+
+def result_identity(source, kind, ident):
+    # The first visible request can be both a thread and an individual message.
+    return (replace(source, id=ident) if ident else source), kind
+
+
+def result_id(row):
+    return row.values["id"] if row.kind in ("thread", "request", "annotation") else ""
 
 
 @dataclass(frozen=True)
@@ -319,7 +332,7 @@ class SearchIndex:
                 for record in self.records if record.source == target.record], unavailable
 
     def find(self, query):
-        return self.run(Query(query, self.resolver.search_projects))
+        return self.run(resolve(query, self.resolver))
 
     def pin_baseline(self, query, hits, previous):
         """Keep known matches through gaps in a partial snapshot."""
@@ -364,13 +377,43 @@ class SearchIndex:
         return tuple(self.overlaps.coverage(sorted(projects, key=lambda item: item[0].casefold()),
                                             self.unavailable_projects))
 
-    def comparisons(self, query):
+    def selection_matches(self, query, selected):
+        if selected is None:
+            raise QueryError("@selection is available only in the reader.")
+        if not selected:
+            raise QueryError("No cards selected. Mark a card with Ctrl+M or use a batch.")
+        if any(c not in self.card_rows or c.project in self.unavailable_projects for c in selected):
+            raise QueryError("Selected card unavailable. Clear the selection or restore access and refresh.")
+        labels = {self.card_rows[c].record.label for c in selected}
+        matches = {}
+        for term in query.terms:
+            if not term.selection:
+                continue
+            if term.key == "card":
+                matches[term] = labels
+            elif term.key == "id":
+                matches[term] = selected
+            else:
+                index = self.overlaps
+                if not selected.issubset(index.complete):
+                    raise QueryError("Each selected card needs a complete list of relative files or folders.")
+                shared = set()
+                for card in selected:
+                    shared.update(index.neighbors(card, siblings=term.key == "shares-path"))
+                if term.negative:
+                    projects = {card.project for card in selected}
+                    shared = {c for c in index.complete if c.project in projects} - shared
+                matches[term] = shared - selected
+        return matches
+
+    def comparisons(self, query, selected=None):
+        comparisons = self.selection_matches(query, selected) if query.uses_selection else {}
         if not compares_files(query):
-            return {}
+            return comparisons
         index = self.overlaps
         refs = [t for t in query.terms if t.key and FIELDS[t.key].format == "reference"]
         if not refs:
-            return {}
+            return comparisons
         local = self.resolver.projects[self.resolver.local]
         targets = {}
         for row in self.rows:
@@ -379,9 +422,8 @@ class SearchIndex:
                 targets[row.record.label.casefold()] = card
                 if card.project == local:
                     targets[card.id.casefold()] = card
-        comparisons = {}
         for term in refs:
-            if term.present:
+            if term.present or term.selection:
                 continue
             target = targets.get(term.value.casefold())
             if not target:
@@ -415,16 +457,15 @@ class SearchIndex:
                     values.add(str(v.date() if field.format == "date" else v))
         return sorted(values, key=str.casefold)
 
-    def run(self, query, now=None):
-        if query.literal is not None:
-            return self.literal(query.literal)
-        if not self.resolver.office and any(t.key in ("direction", "waiting") for t in query.terms):
-            raise QueryError("Standalone mail has no project sides. Try answered:no or to: instead.")
-        if query.needs_stale and not self.stale_loaded:
+    def prepare_fields(self, fields):
+        if any(key in FILE_COUNTS for key in fields):
+            _ = self.overlaps
+        needs_stale = "stale" in fields
+        if needs_stale and not self.stale_loaded:
             self.load_stale()
         for row in self.rows:
             if row.kind == "card":
-                if query.needs_stale:
+                if needs_stale:
                     stale = self.stale.get((row.record.source.project, row.record.source.id))
                     if stale is None:
                         row.unknown += ("stale",) if "stale" not in row.unknown else ()
@@ -432,8 +473,19 @@ class SearchIndex:
                         row.values["stale"] = search_data.flag(stale)
                 if "mail" in self.unavailable and "mail" not in row.unknown:
                     row.unknown += ("mail",)
+
+    def run(self, query, now=None, *, arrivals=(), selected=None):
+        if query.literal is not None:
+            return self.literal(query.literal)
+        if not self.resolver.office and any(t.key in ("direction", "waiting") for t in query.terms):
+            raise QueryError("Standalone mail has no project sides. Try answered:no or to: instead.")
+        self.prepare_fields(("stale",) if query.needs_stale else ())
         hits = []
-        for row, passage, span, values in matching(self.rows, query, now, self.comparisons(query)):
+        def unseen(row):
+            return result_identity(row.record.source, row.kind.capitalize(), result_id(row)) in arrivals
+
+        for row, passage, span, values in matching(self.rows, query, now, self.comparisons(query, selected),
+                                                   unseen=unseen if arrivals else None):
             if row.kind == "annotation" and not passage:
                 passage = row.record.passages[0]
                 span = (0, len(passage.text))
@@ -444,10 +496,12 @@ class SearchIndex:
             if row.kind == "card" and not passage and row.values["desk"][0] == "yes":
                 labels = {"check": "Ready to try", "decision": "Decision"}
                 hit = replace(hit, snippet="   ·   ".join(labels[v] for v in row.values["desk"][1:]))
-            ident = row.values["id"] if row.kind in ("thread", "request", "annotation") else ""
-            label = "  ·  ".join(v.label for v in values if v.label)
-            parts = tuple((key.lstrip("-"), v.value) for key, v in zip(query.sort, values))
-            hits.append(replace(hit, kind=row.kind.capitalize(), sort_label=label, result_id=ident, sort_values=parts))
+            ident = result_id(row)
+            labels = tuple(v.label for v in values if v.label)
+            # The gold dot already represents unseen. Never export window state.
+            parts = tuple((key.lstrip("-"), v.value) for key, v in zip(query.sort, values)
+                          if key.lstrip("-") != "unseen")
+            hits.append(replace(hit, kind=row.kind.capitalize(), sort_labels=labels, result_id=ident, sort_values=parts))
         return hits
 
     def literal(self, query):

@@ -184,6 +184,7 @@ class Term:
     present: bool
     test: object
     pattern: object
+    selection: bool = False
 
 
 def _glob(parts, names):
@@ -232,6 +233,8 @@ def term(token):
     if not sep or raw.startswith('"'):
         key, value = "", raw
     key = key.casefold()
+    if key in ("id", "card", "shares-files", "shares-path") and value.lower() == "@selection":
+        return Term(key, value, neg, False, None, None, selection=True)
     value = value.removeprefix('"').removesuffix('"').replace(r'\"', '"').replace("\\\\", "\\")
     if not value or (sep and not key and not raw.startswith('"')):
         raise QueryError(f"Complete “{token}”. See query --fields or use Ctrl+Space in the reader.")
@@ -265,23 +268,38 @@ def term(token):
 TOKEN = re.compile(r'(?:[^\s()"]|"(?:[^"\\]|\\.)*")+|[()]')
 FIELD_TOKEN = re.compile(r"(?:^|[\s(])-?[a-zA-Z][\w-]*:")
 QUALIFIED = re.compile(r"[\w.-]+:(?:[a-z]+-\d+|\d{4,})", re.I)
+ALIAS = re.compile(r"@[a-zA-Z][a-zA-Z0-9_-]{0,47}")
+
+
+def references(text):
+    """Recognize whole, unquoted names only. Addresses and field values are ordinary text."""
+    if "@" not in text or text.startswith("literal:"):
+        return ()
+    return tuple(m[0][1:].lower() for m in TOKEN.finditer(text.removeprefix("query:"))
+                 if ALIAS.fullmatch(m[0]))
 
 
 def quote(text):
-    if re.search(r'[\s()"\\:]', text) or text.startswith("-") or text.upper() == "OR":
+    if re.search(r'[\s()"\\:]', text) or text.startswith(("-", "@")) or text.upper() == "OR":
         return '"' + text.replace("\\", "\\\\").replace('"', r'\"') + '"'
     return text
 
 
 def tokenize(text):
+    def check_gap(start, stop):
+        gap = text[start:stop]
+        if gap.strip():
+            offset = start + len(gap) - len(gap.lstrip())
+            line = text.count("\n", 0, offset) + 1
+            column = offset - text.rfind("\n", 0, offset)
+            raise QueryError(f"Close the quoted phrase with a double quote. Line {line}, column {column}.")
+
     end = 0
     for match in TOKEN.finditer(text):
-        if text[end:match.start()].strip():
-            raise QueryError("Close the quoted phrase with a double quote.")
+        check_gap(end, match.start())
         end = match.end()
         yield match[0]
-    if text[end:].strip():
-        raise QueryError("Close the quoted phrase with a double quote.")
+    check_gap(end, len(text))
 
 
 def literal_query(text, projects):
@@ -302,12 +320,14 @@ def literal_query(text, projects):
 
 class Query:
     """Keep literal search intact. A field or the explicit query prefix enables grammar."""
-    def __init__(self, text, projects=None):
-        text = text.strip()
+    def __init__(self, text, projects=None, *, source_tokens=None):
+        self.text = text = text.strip()
         self.literal = literal_query(text, projects)
         self.sort = []
         self.terms = []
         self.tokens = []
+        # Match the expanded predicate, but keep names intact when editing filters and ordering.
+        self.edit_tokens = self.tokens if source_tokens is None else source_tokens
         self.types = set()
         self.pattern = None
         self.direct = text.lower().startswith((SECTION_PREFIX, mail.MESSAGE_PREFIX))
@@ -322,7 +342,7 @@ class Query:
                     raise QueryError("Use one sort list, e.g. sort:priority,-created.")
                 for name in token[5:].lower().split(","):
                     key = name.removeprefix("-")
-                    if key != "relevance" and not lookup(key).sortable:
+                    if key not in ("relevance", "unseen") and not lookup(key).sortable:
                         raise QueryError(f"Cannot sort by {key}. Try sort:created.")
                     self.sort.append(name)
             else:
@@ -344,6 +364,10 @@ class Query:
                 self.types.add(t.value.lower())
             elif t.key and len(FIELDS[t.key].types) == 1:
                 self.types.update(FIELDS[t.key].types)
+
+    @property
+    def uses_selection(self):
+        return any(t.selection for t in self.terms)
 
     @property
     def needs_stale(self):
@@ -379,7 +403,7 @@ class Query:
     def expression(self, *, sort=None, extra=None):
         if self.direct:
             return self.literal
-        tokens = self.tokens[:] if self.literal is None else ([quote(self.literal)] if self.literal else [])
+        tokens = self.edit_tokens[:] if self.literal is None else ([quote(self.literal)] if self.literal else [])
         if extra:
             if any(t.upper() == "OR" for t in tokens):
                 tokens = ["(", *tokens, ")"]
@@ -392,17 +416,18 @@ class Query:
 
     def filters(self):
         """One removable chip per top-level condition. Never split alternatives."""
-        if not self.tokens:
+        tokens = self.edit_tokens
+        if not tokens:
             return []
         depth, start = 0, 0
         groups = []
-        for i, token in enumerate(self.tokens):
+        for i, token in enumerate(tokens):
             if token == "(": depth += 1
             elif token == ")": depth -= 1
             elif token.upper() == "OR" and not depth:
-                return [(" ".join(self.tokens), [])]
+                return [(" ".join(tokens), [])]
             if not depth:
-                groups.append((" ".join(self.tokens[start:i+1]), self.tokens[:start] + self.tokens[i+1:]))
+                groups.append((" ".join(tokens[start:i+1]), tokens[:start] + tokens[i+1:]))
                 start = i+1
         return groups
 
@@ -442,6 +467,18 @@ class Row:
         key = t.key
         if key and (self.kind not in FIELDS[key].types or key in self.unknown):
             return None
+        if t.selection:
+            members = comparisons[t]
+            if key == "card":
+                match = not members.isdisjoint(self.values.get("card", ()))
+            elif self.kind != "card":
+                return None
+            else:
+                match = self.record.source in members
+            # File comparisons already exclude unknowns and the selected cards.
+            if key in ("id", "card"):
+                match = match != t.negative
+            return (4, None, None) if match else None
         if key and FIELDS[key].format == "reference":
             if t.present:
                 return (4, None, None) if ("overlaps" in self.values) != t.negative else None
@@ -514,7 +551,7 @@ class Row:
         return SortValue(v.casefold() if isinstance(v, str) else v, v, str(v))
 
 
-def matching(rows, query, now=None, comparisons=None):
+def matching(rows, query, now=None, comparisons=None, *, unseen=None):
     now = now or datetime.now(UTC)
     matches = []
     order = query.sort or ["relevance"]
@@ -523,7 +560,14 @@ def matching(rows, query, now=None, comparisons=None):
             continue
         match = row.evaluate(query.tree, now, comparisons)
         if match:
-            values = [row.order(key.lstrip("-"), match[0], now) for key in order]
+            values = []
+            for key in order:
+                name = key.lstrip("-")
+                if name == "unseen":
+                    # Ascending puts the current visit's arrivals first. Outside a pin all tie.
+                    values.append(SortValue(0 if unseen and unseen(row) else 1, None, ""))
+                else:
+                    values.append(row.order(name, match[0], now))
             matches.append((row, match, values))
     matches.sort(key=lambda m: (m[0].kind, m[0].record.label, m[0].values["id"], m[0].record.source.id))
     for i, key in reversed(list(enumerate(order))):
