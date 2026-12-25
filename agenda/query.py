@@ -7,6 +7,7 @@ from heapq import merge
 import re
 
 from . import card_filters, mail, vocabulary
+from .project_searches import TARGETS
 from .references import SECTION_PREFIX
 
 
@@ -52,6 +53,9 @@ FIELDS = {}
 
 
 def field(name, types, description, fmt="value", choices=()):
+    if name in TARGETS:
+        kinds = " or ".join(sorted(TARGETS[name]))
+        description += f" (also accepts a {kinds} collection, $name)"
     FIELDS[name] = Field(types, description, fmt, BOOL if fmt == "bool" else choices)
 
 
@@ -206,6 +210,15 @@ class Term:
     test: object
     pattern: object
     selection: bool = False
+    collection: bool = False
+
+    def group(self, collections):
+        group = collections.get(self.value)
+        if group is None:
+            raise QueryError(f"Unknown collection ${self.value}. Check [collections.{self.value}] in todo.toml.")
+        if group.kind not in TARGETS[self.key]:
+            raise QueryError(f"{self.key}: cannot use {group.kind} collection ${self.value}.")
+        return group
 
 
 def _glob(parts, names):
@@ -285,6 +298,12 @@ def term(token):
     if not sep or raw.startswith('"'):
         key, value = "", raw
     key = key.casefold()
+    if value.startswith("$") and key in TARGETS:
+        if not vocabulary.NAME.fullmatch(value[1:].lower()):
+            raise QueryError(f"Use a collection name like {key}:$proofs or quote a literal value.")
+        return Term(key, value[1:].lower(), neg, False, None, None, collection=True)
+    if value.startswith("$") and key in ("shares-files", "shares-path"):
+        raise QueryError(f"{key}: needs a single card or @selection.")
     if key in ("id", "card", "shares-files", "shares-path") and value.lower() == "@selection":
         return Term(key, value, neg, False, None, None, selection=True)
     value = value.removeprefix('"').removesuffix('"').replace(r'\"', '"').replace("\\\\", "\\")
@@ -325,7 +344,8 @@ def term(token):
 TOKEN = re.compile(r'(?:[^\s()"]|"(?:[^"\\]|\\.)*")+|[()]')
 FIELD_TOKEN = re.compile(r"(?:^|[\s(])-?(?:[a-zA-Z][\w-]*|(?i:vocab)\.[\w-]+):")
 QUALIFIED = re.compile(r"[\w.-]+:(?:[a-z]+-\d+|\d{4,})", re.I)
-ALIAS = re.compile(r"@[a-zA-Z][a-zA-Z0-9_-]{0,47}")
+PRIVATE_ALIAS = re.compile(r"@[a-zA-Z][a-zA-Z0-9_-]{0,47}")
+ALIAS = re.compile(r"@(?:(?i:project)\.)?[a-zA-Z][a-zA-Z0-9_-]{0,47}")
 
 
 def references(text):
@@ -378,7 +398,8 @@ def literal_query(text, projects):
 class Query:
     """Keep literal search intact. A field or the explicit query prefix enables grammar."""
     def __init__(self, text, projects=None, *, source_tokens=None):
-        self.text = text = text.strip()
+        self.pin_text = self.text = text = text.strip()
+        self.pin_tokens = None
         self.literal = literal_query(text, projects)
         self.sort = []
         self.terms = []
@@ -485,7 +506,9 @@ class Query:
     def expression(self, *, sort=None, extra=None):
         if self.direct:
             return self.literal
-        tokens = self.edit_tokens[:] if self.literal is None else ([quote(self.literal)] if self.literal else [])
+        tokens = self.edit_tokens[:]
+        if not tokens and self.literal:
+            tokens.append(quote(self.literal))
         if extra:
             if any(t.upper() == "OR" for t in tokens):
                 tokens = ["(", *tokens, ")"]
@@ -562,6 +585,19 @@ class Row:
                 return None
             first = evidence[0]
             return (2 if first.field == "title" else 3, first.passage, first.span, evidence)
+        if t.collection:
+            kind, members = comparisons[t]
+            if key == "id" and self.kind != kind:
+                return None
+            values = self.values_for(key, now)
+            if not values:
+                return None
+            # Mentions may include the same bare ID for several different destinations.
+            # Only the qualified entries identify which project the writer referred to.
+            if key in ("id", "decision", "changed-decision", "associated"):
+                values = (v if ":" in v else f"{self.values['project']}:{v}" for v in values)
+            match = not members.isdisjoint(values)
+            return (4, None, None) if match != t.negative else None
         if t.selection:
             members = comparisons[t]
             if key == "card":

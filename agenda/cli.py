@@ -596,6 +596,13 @@ class Backlog:
         except tomllib.TOMLDecodeError as e:
             raise TodoError(f"{path}: {e}") from None
         self.policy = publication.load(s, HOST.publication_home()) if "publication" in s else None
+        self.collections, self.searches = {}, {}
+        if "collections" in s or "searches" in s:
+            from . import project_searches
+            try:
+                self.collections, self.searches = project_searches.load(s)
+            except ValueError as exc:
+                raise TodoError(f"{SETTINGS}: {exc}") from None
         self.vocabulary_settings = s.get("vocabulary", {})
         self.vocabularies = {}
         if "vocabulary" in s:
@@ -675,6 +682,12 @@ class Backlog:
         if self.vocabulary_settings:
             from . import vocabulary
             lines.extend(vocabulary.settings(self.vocabulary_settings))
+        for name, group in self.collections.items():
+            lines += ["", f"[collections.{name}]", f"type = {_val(group.kind)}", f"ids = {_val(group.ids)}"]
+        if self.searches:
+            lines += ["", "[searches]"]
+            for key, text in self.searches.items():
+                lines.append(f"{key.removeprefix('project.')} = {json.dumps(text, ensure_ascii=False)}")
         with open(os.path.join(self.root, SETTINGS), "w", encoding="utf-8", newline="\n") as f:
             f.write("\n".join(lines) + "\n")
 
@@ -863,8 +876,11 @@ class Backlog:
         return os.path.join(self.root, "notes", f"{ident}.md")
 
     # --- validation -----------------------------------------------------------------------------------------------
-    def check(self):
+    def check(self, reader=None):
         out = list(self.problems)
+        if self.collections or self.searches:
+            from . import project_searches
+            out.extend(project_searches.problems(self, reader))
         for i, c in self.cards.items():
             where = os.path.relpath(c.path, self.root)
             if c.meta.get("id") != os.path.splitext(os.path.basename(c.path))[0]:
@@ -2594,8 +2610,8 @@ def cmd_check(a):
         return 1
     if a.staged:
         return 0
-    problems = B.check()
     reader = _office_reader(a, B)
+    problems = B.check(reader)
     if reader:
         problems.extend(reader.dependencies.problems(reader.local))
     problems.extend(reviews.problems(B.root, B.cards))
@@ -4380,7 +4396,8 @@ def build(prog=None):
     mode.add_argument("--ask", nargs=2, action="append", metavar=("NAME", "QUERY"),
                       help="run named queries together (repeatable). --limit applies to each answer.")
     mode.add_argument("--fields", action="store_true", help="list fields, types and sorting support without a backlog")
-    mode.add_argument("--saved", action="store_true", help="list saved searches for this participant and mailbox")
+    mode.add_argument("--saved", action="store_true", help="list private and @project searches")
+    mode.add_argument("--collections", action="store_true", help="list $names, target types and IDs in this backlog")
     p.add_argument("--limit", type=int, metavar="N", help="return the first N matches after sorting")
     p.add_argument("--show", metavar="FIELDS", help="comma-separated result fields, e.g. size,needs,blocker")
     p.add_argument("--groups", action="store_true", help="inspect connected groups of matching cards and shared paths")
@@ -4395,7 +4412,7 @@ def build(prog=None):
                    help="ranked greedy selection or maximize count within 10,000 search states")
     p.add_argument("--include", action="append", default=[], metavar="ID", help="require a matching card (repeatable)")
     p.add_argument("--exclude", action="append", default=[], metavar="ID", help="skip a card (repeatable)")
-    p.set_defaults(func=cmd_query, groups=False, fields=False, saved=False)
+    p.set_defaults(func=cmd_query, groups=False, fields=False, saved=False, collections=False)
 
     p = sub_parser("pick", "find a free card in this backlog by priority, ignoring next markers",
                    "Choose work in this backlog by priority (1 first), oldest first among equals. "

@@ -581,6 +581,79 @@ environment as Agenda with `python -m pip install "markdown-it-py>=4.4,<5"`.
 Without it, Agenda reports unavailable headings and rejects callout queries
 so a missing parser cannot silently hide a warning.
 
+#### Project searches and collections
+
+Share recurring questions in `todo/todo.toml`. Everyone with access to
+the repository can read the names, queries and IDs. Keep private details
+in local searches. The following example assumes two cards and a decision
+record called `0001` exist.
+
+```toml
+[collections.proofs]
+type = "card"
+ids = ["T-1", "T-2"]
+
+[collections.rules]
+type = "decision"
+ids = ["0001"]
+
+[searches]
+proofing = "depends:$proofs OR mentions:$proofs"
+audit = "(@project.proofing OR decision:$rules) status:open sort:priority"
+```
+
+```sh
+agenda check
+agenda query --collections
+agenda query --saved
+agenda query '@project.audit'
+agenda query '@project.audit priority:1 sort:created'
+agenda query '(@project.audit OR @checks) type:card'
+```
+
+Use lowercase names of up to 48 letters, digits, underscores and dashes,
+starting with a letter. JSON from `--collections` maps names without the
+dollar sign to `type` and `ids`. Each list needs at least one unique string
+ID. Keep the leading zeros on decision numbers.
+
+A filter matches **any** member. `id:` selects the records themselves,
+`mentions:` follows references Agenda recognizes in visible text and
+`links-to:` follows outgoing links. All three accept either type.
+Use `word:T-1` for the written word, including text that Agenda cannot
+resolve as a link. Card lists also work with `depends`, `accept-waiting`,
+`at-risk`, `blocker`, `relates`, `linked`, `found`, `linking-card`,
+`cited-by`, `card`, `origin` and `associated`. Decision lists work with
+`decision`, `changed-decision` and `linking-decision`.
+
+The invoking backlog supplies all shared names. With `--office`, the
+search still spans visible projects. A bare ID in a collection always
+names a target in the invoking backlog. Use `press:T-1` or `press:0001`
+to identify another project's target. Qualified members require an
+office. An office alias in a tracked list is visible to every reader of
+the repository. Use `project:press` to restrict which rows can match.
+
+`agenda check` validates local targets and shared definitions offline.
+Use `agenda check --office studio` to verify qualified targets as well.
+Agenda checks every target against the visible records when you use a
+collection. A missing or unavailable member stops the query, even under
+negation. As with single IDs, `-depends:$proofs` requires a known,
+nonempty dependency list with no member of `$proofs`. Include cards with
+no dependencies using `(-has:depends OR -depends:$proofs)`.
+
+Private searches can use shared names. Tracked searches can refer only
+to other `@project.` names and project data. Agenda rejects private and
+temporary names, direct links, sort-only definitions, cycles and expansion
+beyond 12 nested names, 256 tokens or 32,000 characters. A name used
+alone keeps its ordering. A combined search sets its own order.
+
+Earlier private saves retain literal words. In scripts use
+`literal: @project.audit` for literal text, or quote a literal field value
+like `id:"$proofs"`. Upgrade clients before relying on these expressions.
+Earlier clients may interpret the new syntax as text and may drop new
+settings when rewriting `todo.toml`. Reading a search requires no migration.
+
+#### Project vocabulary
+
 A project can share lists of terms through its tracked `todo.toml`.
 Everyone who reads the backlog can see the terms. Keep private information
 out of these lists. Matches are advisory. Publication checks run separately.

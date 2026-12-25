@@ -184,7 +184,7 @@ What, why, where to start.
 | `show ID...` | A card in full, with related cards, decisions, annotations and a review summary when available. |
 | `list` | One line per card, with filters (`--kind`, `--status`, `--file`, `--grep`, `--found`, `--decision`, and more). |
 | `batch EXPR` | Propose ready cards that can be worked on together based on known paths. No claims are taken. |
-| `query EXPR` | Search cards, decisions, annotations, reviews and visible mail. Use `--fields` or `--saved` to discover searches. |
+| `query EXPR` | Search cards, decisions, annotations, reviews and visible mail. Discover fields, names and ID lists with `--fields`, `--saved` and `--collections`. |
 | `new` | Write a card, or many linked cards from one TOML file (`--from-file`). |
 | `wait-for-check` | Record what a person should try and release the card's claims. |
 | `reopen` | Return a waiting card to the work queue with a note about the failure. |
@@ -244,6 +244,24 @@ Moving a filter from [list to query](docs/TASKS.md#from-list-to-query)?
 A plain `agenda list` includes active work and cards waiting for a human
 check. Its equivalent is `agenda query 'status:open OR status:active OR status:waiting'`.
 Use `status:open` alone to match `agenda list --status open`.
+
+To share an audit with everyone who clones the backlog, put the following
+in `todo/todo.toml`, using card IDs that exist in your project.
+
+```toml
+[collections.proofs]
+type = "card"
+ids = ["T-1", "T-2"]
+
+[searches]
+proofing = "depends:$proofs OR mentions:$proofs"
+```
+
+Run `agenda query '@project.proofing status:open'` to find open cards
+that depend on or mention either proof. Use `agenda query --saved` for
+searches and `agenda query --collections` to see the IDs. The
+[query guide](docs/TASKS.md#project-searches-and-collections) covers
+decision citations, private combinations and office scope.
 
 To watch a project's terminology, put a named list in `todo/todo.toml`.
 

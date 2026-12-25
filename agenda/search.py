@@ -175,6 +175,7 @@ class SearchIndex:
         self.records = []
         self.rows = []
         self.vocabularies = {}
+        self.collections, self.shared = resolver.reader.search_definitions()
         self.callouts = None
         self.stale_loaded = False
         self.edits = self.drift = None
@@ -471,7 +472,27 @@ class SearchIndex:
 
     def comparisons(self, query, selected=None):
         comparisons = self.selection_matches(query, selected) if query.uses_selection else {}
+        available = None
+        groups = {}
         for t in query.terms:
+            if t.collection:
+                group = t.group(self.collections)
+                if available is None:
+                    available = {(r.kind, r.record.label) for r in self.rows if r.kind in ("card", "decision")}
+                if t.value not in groups:
+                    members = set()
+                    for ident in group.ids:
+                        if ":" in ident:
+                            if not self.resolver.office:
+                                raise QueryError(f"${t.value} needs an office for {ident}. Use --office.")
+                            label = ident
+                        else:
+                            label = f"{self.resolver.local or self.local}:{ident}"
+                        if (group.kind, label) not in available:
+                            raise QueryError(f"${t.value} target {label} missing or unavailable in this view.")
+                        members.add(label)
+                    groups[t.value] = group.kind, members
+                comparisons[t] = groups[t.value]
             if t.key and FIELDS[t.key].format == "vocabulary":
                 comparisons[t] = {project: lists[t.value] for project, lists in self.vocabularies.items()
                                   if t.value in lists}

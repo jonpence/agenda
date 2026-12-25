@@ -112,6 +112,10 @@ class Reader:
         return dict(title=card.title, status=card.status, priority=card.priority)
 
     @_read
+    def search_definitions(self):
+        return self._local.collections, self._local.searches
+
+    @_read
     def vocabularies(self, alias=None):
         return self._backlog(self._project(alias)).vocabularies
 

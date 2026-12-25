@@ -7,7 +7,7 @@ from . import cli, mail
 from .conversations import Conversations
 from .overlap import COVERAGE_NOTE
 from .planning import Plan
-from .query import ALIAS, FIELDS, QueryError
+from .query import FIELDS, PRIVATE_ALIAS, QueryError
 from .reader import Reader, SourceUnavailable
 from .references import Resolver, SECTION_PREFIX
 from .saved_searches import SavedSearches, query_resolver, resolve
@@ -46,7 +46,7 @@ MULTIPLE = QUALIFIED.union("callout links-to linking-card linking-decision claim
 def _show(args):
     if getattr(args, "show", None) is None:
         return ()
-    if args.saved or args.fields or args.groups:
+    if args.saved or args.fields or args.collections or args.groups:
         raise QueryError("Use --show with individual query results.")
     names = [s.strip().lower() for s in args.show.split(",")]
     for i, key in enumerate(names):
@@ -223,7 +223,7 @@ def _named_queries(pairs, resolver):
     seen = set()
     compile_query = query_resolver(resolver)
     for name, text in pairs:
-        if not ALIAS.fullmatch("@" + name):
+        if not PRIVATE_ALIAS.fullmatch("@" + name):
             raise QueryError("Use a letter followed by up to 47 letters, digits, underscores or dashes for --ask names.")
         if name.lower() in seen:
             raise QueryError(f"Duplicate --ask name {name!r}.")
@@ -264,14 +264,22 @@ def _run(args):
     if pairs and args.groups:
         raise QueryError("Use --groups with a single query, without --ask.")
     show = _show(args)
-    if args.limit is not None and (args.limit < 1 or args.fields or args.saved):
+    listing = args.fields or args.saved or args.collections
+    if args.limit is not None and (args.limit < 1 or listing):
         raise QueryError("Use --limit with a query and a positive number.")
-    if args.groups and (args.fields or args.saved):
+    if args.groups and listing:
         raise QueryError("Use --groups with a search expression.")
     if args.fields:
         return _fields()
 
     reader = Reader(cli.find_root(args.dir), office=args.office)
+    if args.collections:
+        collections, _ = reader.search_definitions()
+        if cli.FMT == "json":
+            cli.print_json({k: dict(type=v.kind, ids=list(v.ids)) for k, v in collections.items()})
+        else:
+            _table(("collection", "type", "IDs"), (("$" + k, v.kind, ", ".join(v.ids)) for k, v in collections.items()))
+        return
     resolver = Resolver(reader)
     # Reading standalone mail establishes the identity used to scope local aliases.
     try:
